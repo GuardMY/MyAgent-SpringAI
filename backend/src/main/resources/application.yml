@@ -1,0 +1,132 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /
+
+spring:
+  application:
+    name: myagent-springai
+  profiles:
+    active: dev
+
+  # MySQL (dev profile overrides)
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/myagent?useUnicode=true&characterEncoding=utf-8&serverTimezone=Asia/Shanghai&useSSL=false
+    username: root
+    password: root
+    hikari:
+      minimum-idle: 5
+      maximum-pool-size: 20
+      idle-timeout: 300000
+      max-lifetime: 1200000
+
+  # Redis
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      password:
+      database: 0
+      timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 4
+          max-wait: 3000ms
+
+  # Spring AI
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY:sk-demo}
+      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+      chat:
+        options:
+          model: gpt-4o
+          temperature: 0.7
+          max-tokens: 4096
+    # Retry config
+    retry:
+      max-attempts: 3
+      backoff:
+        initial-interval: 2000
+        multiplier: 2
+        max-interval: 30000
+
+# MyBatis-Plus
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  type-aliases-package: com.myagent.dao.entity
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+# Agent Configuration
+myagent:
+  # LLM settings
+  llm:
+    default-provider: openai  # openai | dashscope | ollama
+    providers:
+      openai:
+        api-key: ${OPENAI_API_KEY:sk-demo}
+        base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+        model: gpt-4o
+      dashscope:
+        api-key: ${DASHSCOPE_API_KEY:}
+        base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
+        model: qwen-plus
+      ollama:
+        base-url: http://localhost:11434
+        model: qwen2.5:7b
+    timeout: 60000
+    max-retries: 3
+
+  # Memory settings
+  memory:
+    instant:
+      max-size: 100
+    short-term:
+      ttl-days: 7
+      max-entries: 500
+    long-term:
+      max-entries: 10000
+      archive-threshold-days: 90
+
+  # Context window settings
+  context:
+    max-tokens: 128000
+    buffer-tokens: 4096
+    compression-threshold: 0.8
+    strategies:
+      - preserve-system-prompt
+      - preserve-latest
+      - preserve-high-weight-memory
+      - remove-low-weight-history
+      - remove-duplicates
+
+  # Intent recognition
+  intent:
+    cache-enabled: true
+    cache-ttl-seconds: 300
+    rule-priority-threshold: 0.85
+    llm-fallback-enabled: true
+
+  # Task planner
+  planner:
+    max-subtasks: 10
+    max-retries-per-task: 3
+    default-strategy: cot  # direct | simple | cot
+
+# Logging
+logging:
+  level:
+    com.myagent: DEBUG
+    org.springframework.ai: DEBUG
+    org.springframework.web: INFO

@@ -1,0 +1,49 @@
+<script setup lang="ts">
+import { watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import { useChatStore } from '@/stores/chat'
+import { useChat } from '@/composables/useChat'
+import ChatPanel from '@/components/chat/ChatPanel.vue'
+import ChatInput from '@/components/chat/ChatInput.vue'
+
+const route = useRoute()
+const chatStore = useChatStore()
+const { inputMessage, send, loadMessages } = useChat()
+
+function handleSend(message: string) {
+  inputMessage.value = message
+  send()
+}
+
+// 监听session切换，加载对应消息
+watch(
+  () => chatStore.currentSessionId,
+  async (newId) => {
+    if (newId) {
+      await loadMessages(newId)
+    }
+  }
+)
+
+onMounted(async () => {
+  if (chatStore.currentSessionId) {
+    await loadMessages(chatStore.currentSessionId)
+  }
+})
+</script>
+
+<template>
+  <div class="chat-view">
+    <ChatPanel />
+    <ChatInput @send="handleSend" />
+  </div>
+</template>
+
+<style scoped>
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+</style>

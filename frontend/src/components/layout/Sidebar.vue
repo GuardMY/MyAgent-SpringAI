@@ -1,0 +1,283 @@
+<script setup lang="ts">
+import { ref, onMounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { useChatStore } from '@/stores/chat'
+import { getSessions, createSession, deleteSession, type ChatSession } from '@/api/chat'
+import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny } from '@element-plus/icons-vue'
+import { ElMessageBox } from 'element-plus'
+
+const router = useRouter()
+const route = useRoute()
+const chatStore = useChatStore()
+
+const sessions = ref<ChatSession[]>([])
+
+const menuItems = [
+  { path: '/chat', title: '对话', icon: ChatDotRound },
+  { path: '/config', title: '配置管理', icon: Setting },
+  { path: '/memory', title: '记忆管理', icon: Coin },
+]
+
+function isActive(path: string) {
+  return route.path.startsWith(path)
+}
+
+function navigateTo(path: string) {
+  router.push(path)
+}
+
+async function loadSessions() {
+  try {
+    const res = await getSessions()
+    sessions.value = res.data || []
+    chatStore.setSessions(sessions.value)
+  } catch {}
+}
+
+async function handleNewSession() {
+  try {
+    const res = await createSession()
+    const session = (res as any).data
+    if (session) {
+      chatStore.setCurrentSession(session.id)
+      chatStore.setMessages([])
+      router.push('/chat')
+      await loadSessions()
+    }
+  } catch {}
+}
+
+async function handleDeleteSession(session: ChatSession) {
+  try {
+    await ElMessageBox.confirm(`确定删除会话「${session.sessionName}」?`, '确认', {
+      type: 'warning',
+    })
+    await deleteSession(session.id)
+    if (chatStore.currentSessionId === session.id) {
+      chatStore.setCurrentSession(null)
+      chatStore.setMessages([])
+    }
+    await loadSessions()
+  } catch {}
+}
+
+function selectSession(session: ChatSession) {
+  chatStore.setCurrentSession(session.id)
+  router.push('/chat')
+}
+
+onMounted(() => {
+  loadSessions()
+})
+</script>
+
+<template>
+  <aside class="sidebar">
+    <!-- Logo -->
+    <div class="logo">
+      <Sunny class="logo-icon" />
+      <span class="logo-text">MyAgent</span>
+    </div>
+
+    <!-- 导航菜单 -->
+    <nav class="nav-menu">
+      <div
+        v-for="item in menuItems"
+        :key="item.path"
+        class="nav-item"
+        :class="{ active: isActive(item.path) }"
+        @click="navigateTo(item.path)"
+      >
+        <el-icon><component :is="item.icon" /></el-icon>
+        <span>{{ item.title }}</span>
+      </div>
+    </nav>
+
+    <!-- 会话列表 -->
+    <div class="session-section" v-if="isActive('/chat')">
+      <div class="section-header">
+        <span class="section-title">会话列表</span>
+        <el-button
+          :icon="Plus"
+          size="small"
+          text
+          circle
+          @click="handleNewSession"
+        />
+      </div>
+      <div class="session-list">
+        <div
+          v-for="session in sessions"
+          :key="session.id"
+          class="session-item"
+          :class="{ active: chatStore.currentSessionId === session.id }"
+          @click="selectSession(session)"
+        >
+          <span class="session-name">{{ session.sessionName || '新对话' }}</span>
+          <el-button
+            :icon="Delete"
+            size="small"
+            text
+            class="delete-btn"
+            @click.stop="handleDeleteSession(session)"
+          />
+        </div>
+        <div v-if="sessions.length === 0" class="empty-sessions">
+          暂无会话
+        </div>
+      </div>
+    </div>
+
+    <!-- 底部信息 -->
+    <div class="sidebar-footer">
+      <span class="version">v1.0.0</span>
+    </div>
+  </aside>
+</template>
+
+<style scoped>
+.sidebar {
+  width: var(--sidebar-width);
+  height: 100vh;
+  background: #fff;
+  border-right: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.logo {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border-color);
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.logo-icon {
+  font-size: 24px;
+  color: var(--primary-color);
+}
+
+.logo-text {
+  font-size: 18px;
+  font-weight: 700;
+  color: #303133;
+}
+
+.nav-menu {
+  padding: 12px 8px;
+  flex-shrink: 0;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: #606266;
+  font-size: 14px;
+  transition: all 0.2s;
+  margin-bottom: 2px;
+}
+
+.nav-item:hover {
+  background: #f0f2f5;
+}
+
+.nav-item.active {
+  background: #ecf5ff;
+  color: var(--primary-color);
+  font-weight: 500;
+}
+
+.session-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-top: 1px solid var(--border-color);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 8px;
+  flex-shrink: 0;
+}
+
+.section-title {
+  font-size: 12px;
+  color: #909399;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.session-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px;
+}
+
+.session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #606266;
+  transition: background 0.2s;
+  margin-bottom: 2px;
+}
+
+.session-item:hover {
+  background: #f5f7fa;
+}
+
+.session-item.active {
+  background: #ecf5ff;
+  color: var(--primary-color);
+}
+
+.session-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.delete-btn {
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+
+.session-item:hover .delete-btn {
+  opacity: 1;
+}
+
+.empty-sessions {
+  text-align: center;
+  color: #c0c4cc;
+  font-size: 13px;
+  padding: 20px;
+}
+
+.sidebar-footer {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.version {
+  font-size: 12px;
+  color: #c0c4cc;
+}
+</style>

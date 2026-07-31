@@ -1,0 +1,96 @@
+-- MyAgent 数据库初始化脚本
+
+CREATE DATABASE IF NOT EXISTS myagent DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+
+USE myagent;
+
+-- 会话表
+CREATE TABLE IF NOT EXISTS chat_session (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_name VARCHAR(255) DEFAULT '新对话' COMMENT '会话名称',
+    user_id VARCHAR(64) DEFAULT 'default' COMMENT '用户ID',
+    model VARCHAR(100) DEFAULT 'gpt-4o' COMMENT '使用模型',
+    status VARCHAR(20) DEFAULT 'active' COMMENT '状态: active/archived',
+    deleted TINYINT DEFAULT 0 COMMENT '逻辑删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_user_id (user_id),
+    INDEX idx_status (status),
+    INDEX idx_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='会话表';
+
+-- 消息表
+CREATE TABLE IF NOT EXISTS chat_message (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_id BIGINT NOT NULL COMMENT '会话ID',
+    role VARCHAR(20) NOT NULL COMMENT '角色: user/assistant/system/tool',
+    content TEXT NOT NULL COMMENT '消息内容',
+    token_count INT DEFAULT 0 COMMENT 'Token数量',
+    intent_type VARCHAR(50) DEFAULT NULL COMMENT '意图类型',
+    metadata_json TEXT DEFAULT NULL COMMENT '元数据JSON',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_session_id (session_id),
+    INDEX idx_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='消息表';
+
+-- 长期记忆表
+CREATE TABLE IF NOT EXISTS long_term_memory (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT '用户ID',
+    memory_key VARCHAR(255) NOT NULL COMMENT '记忆键',
+    content TEXT NOT NULL COMMENT '记忆内容',
+    category VARCHAR(50) DEFAULT 'general' COMMENT '分类: preference/knowledge/task/interaction',
+    weight DOUBLE DEFAULT 1.0 COMMENT '记忆权重',
+    access_count INT DEFAULT 0 COMMENT '访问次数',
+    archived TINYINT DEFAULT 0 COMMENT '归档标记',
+    deleted TINYINT DEFAULT 0 COMMENT '逻辑删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    last_access_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '最后访问时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_user_id (user_id),
+    INDEX idx_category (category),
+    INDEX idx_weight (weight),
+    INDEX idx_last_access (last_access_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='长期记忆表';
+
+-- 意图配置表
+CREATE TABLE IF NOT EXISTS intent_config (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    intent_type VARCHAR(50) NOT NULL COMMENT '意图类型: CHAT/TOOL_CALL/TASK_PLAN/KNOWLEDGE_QUERY/RAG_SEARCH',
+    name VARCHAR(100) NOT NULL COMMENT '意图名称',
+    description VARCHAR(500) DEFAULT NULL COMMENT '意图描述',
+    keywords TEXT DEFAULT NULL COMMENT '关键词JSON数组',
+    patterns TEXT DEFAULT NULL COMMENT '正则表达式JSON数组',
+    priority INT DEFAULT 0 COMMENT '优先级(越大越高)',
+    enabled TINYINT DEFAULT 1 COMMENT '是否启用',
+    requires_llm TINYINT DEFAULT 0 COMMENT '是否需要LLM识别',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_type (intent_type),
+    INDEX idx_enabled (enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='意图配置表';
+
+-- 任务执行日志表
+CREATE TABLE IF NOT EXISTS task_execution_log (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_id BIGINT NOT NULL COMMENT '会话ID',
+    message_id BIGINT DEFAULT NULL COMMENT '消息ID',
+    original_query TEXT NOT NULL COMMENT '原始查询',
+    plan_json TEXT DEFAULT NULL COMMENT '任务计划JSON',
+    status VARCHAR(20) DEFAULT 'running' COMMENT '状态: running/success/failed/cancelled',
+    result TEXT DEFAULT NULL COMMENT '执行结果',
+    duration_ms BIGINT DEFAULT 0 COMMENT '执行耗时(毫秒)',
+    error_msg TEXT DEFAULT NULL COMMENT '错误信息',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_session_id (session_id),
+    INDEX idx_status (status),
+    INDEX idx_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行日志表';
+
+-- 插入默认意图配置
+INSERT INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES
+('CHAT', '闲聊问答', '日常对话、闲聊', '["你好","嗨","在吗","怎么样","聊天","hello","hi"]', 10, 1, 0),
+('KNOWLEDGE_QUERY', '知识查询', '询问知识、概念、定义', '["什么是","怎么","如何","解释","定义","介绍","为什么","说明"]', 8, 1, 1),
+('TASK_PLAN', '任务规划', '需要多步骤完成的复杂任务', '["分析","比较","总结","规划","整理","对比","评估","方案"]', 6, 1, 1),
+('TOOL_CALL', '工具调用', '需要调用外部工具', '["计算","查询天气","搜索","翻译","转换","生成代码"]', 4, 1, 1),
+('RAG_SEARCH', '文档检索', '需要检索知识库文档', '["根据文档","查资料","文档中","按照手册"]', 2, 1, 1);
