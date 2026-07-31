@@ -4,7 +4,9 @@ import com.myagent.config.ContextConfig;
 import com.myagent.config.IntentConfig;
 import com.myagent.config.LlmConfig;
 import com.myagent.config.PlannerConfig;
+import com.myagent.core.intent.IntentService;
 import com.myagent.core.llm.LlmClientFactory;
+import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.dao.entity.IntentRecord;
 import com.myagent.dao.mapper.IntentRecordMapper;
@@ -31,6 +33,8 @@ public class ConfigController {
     private final PlannerConfig plannerConfig;
     private final LlmClientFactory llmClientFactory;
     private final IntentRecordMapper intentRecordMapper;
+    private final TokenStatisticsService tokenStatisticsService;
+    private final IntentService intentService;
 
     /**
      * 获取可用LLM模型列表
@@ -91,6 +95,48 @@ public class ConfigController {
                                            @RequestBody IntentRecord record) {
         record.setId(id);
         intentRecordMapper.updateById(record);
+        return ApiResponse.success();
+    }
+
+    /**
+     * 获取Token消耗统计
+     */
+    @GetMapping("/statistics/tokens")
+    public ApiResponse<Map<String, Object>> getTokenStatistics() {
+        return ApiResponse.success(tokenStatisticsService.getAllStats());
+    }
+
+    /**
+     * 获取指定提供商的Token统计
+     */
+    @GetMapping("/statistics/tokens/{provider}")
+    public ApiResponse<Map<String, Object>> getProviderTokenStats(@PathVariable String provider) {
+        return ApiResponse.success(tokenStatisticsService.getProviderStats(provider));
+    }
+
+    /**
+     * 重置Token统计
+     */
+    @DeleteMapping("/statistics/tokens")
+    public ApiResponse<Void> resetTokenStatistics() {
+        tokenStatisticsService.reset();
+        return ApiResponse.success();
+    }
+
+    /**
+     * 获取意图缓存统计
+     */
+    @GetMapping("/intents/cache-stats")
+    public ApiResponse<Map<String, Object>> getIntentCacheStats() {
+        return ApiResponse.success(intentService.getCacheStats());
+    }
+
+    /**
+     * 清除意图缓存
+     */
+    @DeleteMapping("/intents/cache")
+    public ApiResponse<Void> clearIntentCache() {
+        intentService.clearCache();
         return ApiResponse.success();
     }
 }

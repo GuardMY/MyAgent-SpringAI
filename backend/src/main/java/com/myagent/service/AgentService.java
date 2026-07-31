@@ -1,26 +1,24 @@
 package com.myagent.service;
 
-import com.myagent.config.ContextConfig;
 import com.myagent.core.context.ContextManager;
-import com.myagent.core.intent.IntentRecognizer;
 import com.myagent.core.intent.IntentResult;
-import com.myagent.core.intent.IntentType;
-import com.myagent.core.intent.impl.LlmIntentRecognizer;
-import com.myagent.core.intent.impl.RuleIntentRecognizer;
+import com.myagent.core.intent.IntentService;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import com.myagent.core.memory.MemoryManager;
-import com.myagent.core.planner.SubTask;
 import com.myagent.core.planner.TaskPlan;
 import com.myagent.core.planner.TaskPlanner;
+import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ChatResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -39,8 +37,8 @@ public class AgentService {
     private final MemoryManager memoryManager;
     private final ContextManager contextManager;
     private final TaskPlanner taskPlanner;
-    private final RuleIntentRecognizer ruleIntentRecognizer;
-    private final LlmIntentRecognizer llmIntentRecognizer;
+    private final IntentService intentService;
+    private final TokenStatisticsService tokenStatistics;
 
     private static final String DEFAULT_SYSTEM_PROMPT = """
             你是一个智能助手，可以回答问题、提供建议、帮助用户完成任务。
@@ -55,10 +53,10 @@ public class AgentService {
      */
     public ChatResponse processChat(String sessionId, String userId,
                                      String message, String model) {
-        long startTime = System.currentTimeMillis();
+        Instant startTime = Instant.now();
 
         // 1. 意图识别
-        IntentResult intent = recognizeIntent(message, null);
+        IntentResult intent = intentService.recognize(message, null);
 
         // 2. 加载记忆
         List<ContextManager.ContextMessage> history = loadHistory(sessionId);
@@ -91,7 +89,8 @@ public class AgentService {
                 .maxTokens(4096)
                 .build();
 
-        LlmResponse llmResponse = client.chatSync(param);
+        // Retry logic
+        LlmResponse llmResponse = callLlmWithRetry(client, param, 0);
 
         // 6. 记忆落库
         memoryManager.saveMessage(sessionId, "user", message);
@@ -99,12 +98,15 @@ public class AgentService {
             memoryManager.saveMessage(sessionId, "assistant", llmResponse.getContent());
         }
 
-        // 7. 构建响应
-        long duration = System.currentTimeMillis() - startTime;
+        // 7. 统计Token消耗
+        long duration = Duration.between(startTime, Instant.now()).toMillis();
+        String provider = client.getProviderName();
+        String modelName = client.getModelName();
+        long totalTokens = llmResponse.getTokenUsage() != null ? llmResponse.getTokenUsage().getTotalTokens() : 0;
+        tokenStatistics.record(provider, modelName, totalTokens, llmResponse.isSuccess(), duration);
+
         log.info("Chat processed: session={}, intent={}, tokens={}, duration={}ms",
-                sessionId, intent.getIntentType(),
-                llmResponse.getTokenUsage() != null ? llmResponse.getTokenUsage().getTotalTokens() : 0,
-                duration);
+                sessionId, intent.getIntentType(), totalTokens, duration);
 
         ChatResponse.TokenUsageInfo tokenInfo = llmResponse.getTokenUsage() != null
                 ? ChatResponse.TokenUsageInfo.builder()
@@ -142,20 +144,57 @@ public class AgentService {
     }
 
     /**
-     * 意图识别 (双层机制: 规则优先 → LLM兜底)
+     * LLM调用带重试机制
+     * 最多重试3次，指数退避延迟
      */
-    private IntentResult recognizeIntent(String userInput, String context) {
-        // 第一层: 规则匹配
-        IntentResult ruleResult = ruleIntentRecognizer.recognize(userInput, context);
-        if (ruleResult.getConfidence() >= 0.85) {
-            log.debug("Intent resolved by rule: {}", ruleResult);
-            return ruleResult;
-        }
+    private LlmResponse callLlmWithRetry(BaseLlmClient client, LlmParam param, int attempt) {
+        int maxRetries = 3;
+        long baseDelayMs = 1000;
 
-        // 第二层: LLM语义识别
-        IntentResult llmResult = llmIntentRecognizer.recognize(userInput, context);
-        log.debug("Intent resolved by LLM: {}", llmResult);
-        return llmResult;
+        try {
+            LlmResponse response = client.chatSync(param);
+            if (response.isSuccess()) {
+                return response;
+            }
+            // 模型返回了错误，判断是否可重试
+            if (attempt < maxRetries && isRetryable(response)) {
+                long delay = baseDelayMs * (long) Math.pow(2, attempt);
+                log.warn("LLM call failed, retrying in {}ms (attempt {}/{})", delay, attempt + 1, maxRetries);
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                return callLlmWithRetry(client, param, attempt + 1);
+            }
+            return response;
+        } catch (Exception e) {
+            if (attempt < maxRetries) {
+                long delay = baseDelayMs * (long) Math.pow(2, attempt);
+                log.warn("LLM call exception, retrying in {}ms (attempt {}/{}): {}",
+                        delay, attempt + 1, maxRetries, e.getMessage());
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+                return callLlmWithRetry(client, param, attempt + 1);
+            }
+            log.error("LLM call failed after {} retries", maxRetries, e);
+            return LlmResponse.error("LLM调用失败(已重试" + maxRetries + "次): " + e.getMessage());
+        }
+    }
+
+    /**
+     * 判断LLM错误是否可重试
+     */
+    private boolean isRetryable(LlmResponse response) {
+        String error = response.getErrorMessage();
+        if (error == null) return false;
+        String lower = error.toLowerCase();
+        return lower.contains("timeout") || lower.contains("rate") || lower.contains("capacity")
+                || lower.contains("overload") || lower.contains("503") || lower.contains("502")
+                || lower.contains("429") || lower.contains("temporary");
     }
 
     /**
