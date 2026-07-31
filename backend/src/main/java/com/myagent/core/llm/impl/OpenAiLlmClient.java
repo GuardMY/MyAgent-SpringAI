@@ -14,14 +14,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * OpenAI兼容接口客户端
  * 支持所有兼容OpenAI API的模型 (OpenAI / DeepSeek / 硅基流动 等)
  */
 @Slf4j
-public class OpenAiLlmClient implements BaseLlmClient {
+public class OpenAiLlmClient extends BaseLlmClient {
 
     private final LlmConfig.ProviderConfig config;
     private final RestClient restClient;
@@ -53,11 +52,6 @@ public class OpenAiLlmClient implements BaseLlmClient {
             log.error("OpenAI sync chat error", e);
             return LlmResponse.error(e.getMessage());
         }
-    }
-
-    @Override
-    public CompletableFuture<LlmResponse> chatAsync(LlmParam param) {
-        return CompletableFuture.supplyAsync(() -> chatSync(param));
     }
 
     @Override
@@ -109,7 +103,7 @@ public class OpenAiLlmClient implements BaseLlmClient {
     }
 
     @Override
-    public boolean healthCheck() {
+    protected boolean doHealthCheck() {
         try {
             // 简单健康检查：发送最小请求验证API可达
             Map<String, Object> body = new HashMap<>();

@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * 阿里云百炼 DashScope 客户端
@@ -22,7 +21,7 @@ import java.util.concurrent.CompletableFuture;
  * API文档: https://help.aliyun.com/document_detail/2712195.html
  */
 @Slf4j
-public class DashScopeLlmClient implements BaseLlmClient {
+public class DashScopeLlmClient extends BaseLlmClient {
 
     private final LlmConfig.ProviderConfig config;
     private final RestClient restClient;
@@ -58,11 +57,6 @@ public class DashScopeLlmClient implements BaseLlmClient {
     }
 
     @Override
-    public CompletableFuture<LlmResponse> chatAsync(LlmParam param) {
-        return CompletableFuture.supplyAsync(() -> chatSync(param));
-    }
-
-    @Override
     public Flux<String> chatStream(LlmParam param) {
         // DashScope流式: 设置stream=true，使用SSE
         LlmParam streamParam = LlmParam.builder()
@@ -93,7 +87,7 @@ public class DashScopeLlmClient implements BaseLlmClient {
     }
 
     @Override
-    public boolean healthCheck() {
+    protected boolean doHealthCheck() {
         try {
             Map<String, Object> body = new HashMap<>();
             body.put("model", getModelName());

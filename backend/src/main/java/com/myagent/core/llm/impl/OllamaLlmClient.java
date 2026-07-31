@@ -14,14 +14,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 /**
  * Ollama本地模型客户端
  * Ollama API: https://github.com/ollama/ollama/blob/main/docs/api.md
  */
 @Slf4j
-public class OllamaLlmClient implements BaseLlmClient {
+public class OllamaLlmClient extends BaseLlmClient {
 
     private final LlmConfig.ProviderConfig config;
     private final RestClient restClient;
@@ -55,11 +54,6 @@ public class OllamaLlmClient implements BaseLlmClient {
     }
 
     @Override
-    public CompletableFuture<LlmResponse> chatAsync(LlmParam param) {
-        return CompletableFuture.supplyAsync(() -> chatSync(param));
-    }
-
-    @Override
     public Flux<String> chatStream(LlmParam param) {
         LlmParam streamParam = LlmParam.builder()
                 .model(param.getModel())
@@ -88,7 +82,7 @@ public class OllamaLlmClient implements BaseLlmClient {
     }
 
     @Override
-    public boolean healthCheck() {
+    protected boolean doHealthCheck() {
         try {
             String response = restClient.get()
                     .uri("/api/tags")
