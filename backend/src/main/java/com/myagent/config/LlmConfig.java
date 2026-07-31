@@ -2,7 +2,7 @@ package com.myagent.config;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
@@ -10,7 +10,7 @@ import java.util.Map;
  * LLM配置属性
  */
 @Data
-@Configuration
+@Component
 @ConfigurationProperties(prefix = "myagent.llm")
 public class LlmConfig {
 

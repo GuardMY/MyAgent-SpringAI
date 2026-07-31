@@ -2,28 +2,30 @@
 import { ref, watch, nextTick } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import MessageBubble from './MessageBubble.vue'
+import TaskPlanCard from '@/components/agent/TaskPlanCard.vue'
+import IntentBadge from '@/components/agent/IntentBadge.vue'
 
 const chatStore = useChatStore()
 const messagesContainer = ref<HTMLElement | null>(null)
 
 // 自动滚动到底部
-watch(
-  () => chatStore.messages.length,
-  async () => {
-    await nextTick()
+function scrollToBottom() {
+  nextTick(() => {
     if (messagesContainer.value) {
       messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
     }
-  }
+  })
+}
+
+watch(
+  () => chatStore.messages.length,
+  () => scrollToBottom()
 )
 
 watch(
   () => chatStore.streamingContent,
-  async () => {
-    await nextTick()
-    if (messagesContainer.value) {
-      messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
-    }
+  (newVal) => {
+    if (newVal) scrollToBottom()
   }
 )
 </script>
@@ -31,7 +33,7 @@ watch(
 <template>
   <div class="chat-panel" ref="messagesContainer">
     <!-- 空状态 -->
-    <div v-if="chatStore.messages.length === 0" class="empty-state">
+    <div v-if="chatStore.messages.length === 0 && !chatStore.streamingContent" class="empty-state">
       <div class="empty-icon">
         <el-icon :size="64" color="#dcdfe6"><ChatDotRound /></el-icon>
       </div>
@@ -58,18 +60,41 @@ watch(
     </div>
 
     <!-- 消息列表 -->
-    <MessageBubble
-      v-for="msg in chatStore.messages"
-      :key="msg.id"
-      :role="msg.role"
-      :content="msg.content"
-      :intent-type="msg.intentType"
-      :token-count="msg.tokenCount"
-    />
+    <template v-for="msg in chatStore.messages" :key="msg.id">
+      <!-- 任务规划卡片 (assistant消息前显示) -->
+      <TaskPlanCard
+        v-if="msg.role === 'assistant' && (msg as any).taskPlan"
+        :task-plan="(msg as any).taskPlan"
+      />
+      <!-- 意图徽章 -->
+      <div v-if="msg.role === 'assistant' && (msg as any).intentType" class="intent-bar">
+        <IntentBadge
+          :intent-type="(msg as any).intentType"
+          :confidence="(msg as any).intentConfidence || 0"
+        />
+      </div>
+      <MessageBubble
+        :role="msg.role"
+        :content="msg.content"
+        :intent-type="(msg as any).intentType"
+        :token-count="msg.tokenCount"
+        :token-usage="(msg as any).tokenUsage"
+        :timestamp="msg.createTime"
+      />
+    </template>
 
     <!-- 流式输出 -->
-    <div v-if="chatStore.streamingContent" class="streaming-content">
-      <div class="message-content" v-html="chatStore.streamingContent" />
+    <div v-if="chatStore.streamingContent" class="streaming-bubble">
+      <div class="streaming-avatar">
+        <el-avatar :size="36" icon="Cpu" />
+      </div>
+      <div class="streaming-body">
+        <div class="streaming-header">
+          <span class="streaming-label">AI 正在输出...</span>
+          <span class="typing-dot" />
+        </div>
+        <div class="message-content" v-html="chatStore.streamingContent" />
+      </div>
     </div>
 
     <!-- 加载指示器 -->
@@ -77,6 +102,9 @@ watch(
       <el-icon class="is-loading" :size="20"><Loading /></el-icon>
       <span>思考中...</span>
     </div>
+
+    <!-- 底部锚点 -->
+    <div ref="bottomAnchor" />
   </div>
 </template>
 
@@ -132,10 +160,53 @@ watch(
   font-size: 14px;
 }
 
-.streaming-content {
+.intent-bar {
   max-width: 900px;
-  margin: 16px auto;
+  margin: 0 auto 4px;
   padding: 0 20px;
+}
+
+/* 流式输出样式 */
+.streaming-bubble {
+  display: flex;
+  gap: 12px;
+  padding: 16px 20px;
+  max-width: 900px;
+  margin: 0 auto;
+  width: 100%;
+  background: #fff;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.streaming-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.streaming-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.streaming-label {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--primary-color);
+}
+
+.typing-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--primary-color);
+  border-radius: 50%;
+  animation: pulse 1s infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
 
 .loading-indicator {

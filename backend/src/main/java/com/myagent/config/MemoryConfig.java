@@ -2,13 +2,13 @@ package com.myagent.config;
 
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.stereotype.Component;
 
 /**
  * 记忆模块配置
  */
 @Data
-@Configuration
+@Component
 @ConfigurationProperties(prefix = "myagent.memory")
 public class MemoryConfig {
 

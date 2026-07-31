@@ -8,11 +8,11 @@ import ChatInput from '@/components/chat/ChatInput.vue'
 
 const route = useRoute()
 const chatStore = useChatStore()
-const { inputMessage, send, loadMessages } = useChat()
+const { inputMessage, streamMode, doSend, loadMessages } = useChat()
 
 function handleSend(message: string) {
   inputMessage.value = message
-  send()
+  doSend()
 }
 
 // 监听session切换，加载对应消息
@@ -35,7 +35,11 @@ onMounted(async () => {
 <template>
   <div class="chat-view">
     <ChatPanel />
-    <ChatInput @send="handleSend" />
+    <ChatInput
+      :stream-mode="streamMode"
+      @send="handleSend"
+      @update:stream-mode="(val: boolean) => streamMode = val"
+    />
   </div>
 </template>
 

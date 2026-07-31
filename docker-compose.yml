@@ -1,0 +1,145 @@
+# ===========================================
+# MyAgent Docker Compose 部署配置
+# ===========================================
+#
+# 前置条件:
+#   1. 在项目根目录创建 .env 文件，填入真实 API Key
+#      cp docker/.env.example .env && vim .env
+#
+# 启动所有服务:
+#   docker compose up -d
+#
+# 查看日志:
+#   docker compose logs -f
+#
+# 停止:
+#   docker compose down
+#
+# 重新构建并启动:
+#   docker compose up -d --build
+#
+# 访问:
+#   http://localhost:3001
+#
+# ===========================================
+
+services:
+  # ==================== MySQL 8.4 ====================
+  mysql:
+    image: mysql:8.4
+    container_name: myagent-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: myagent
+      MYSQL_CHARACTER_SET_SERVER: utf8mb4
+      MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./backend/src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${MYSQL_ROOT_PASSWORD:-root}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - myagent-net
+
+  # ==================== Redis 7.2 ====================
+  redis:
+    image: redis:7.2-alpine
+    container_name: myagent-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - myagent-net
+
+  # ==================== Spring Boot 后端 ====================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: myagent-backend:${APP_VERSION:-latest}
+    container_name: myagent-backend
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      MYSQL_USER: root
+      MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      REDIS_HOST: redis
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-sk-demo}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
+      LLM_DEFAULT_PROVIDER: ${LLM_DEFAULT_PROVIDER:-openai}
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - myagent-net
+
+  # ==================== 前端 Nginx ====================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: myagent-frontend:${APP_VERSION:-latest}
+    container_name: myagent-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3001}:80"
+    depends_on:
+      - backend
+    networks:
+      - myagent-net
+
+  # ==================== (可选) Ollama 本地模型 ====================
+  # 取消注释以启用本地 Ollama 模型服务
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   container_name: myagent-ollama
+  #   restart: unless-stopped
+  #   ports:
+  #     - "11434:11434"
+  #   volumes:
+  #     - ollama_data:/root/.ollama
+  #   environment:
+  #     OLLAMA_KEEP_ALIVE: 24h
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: 1
+  #             capabilities: [gpu]
+  #   networks:
+  #     - myagent-net
+
+# ==================== 存储卷 ====================
+volumes:
+  mysql_data:
+    driver: local
+  redis_data:
+    driver: local
+  # ollama_data:
+  #   driver: local
+
+# ==================== 网络 ====================
+networks:
+  myagent-net:
+    driver: bridge
+    name: myagent-net

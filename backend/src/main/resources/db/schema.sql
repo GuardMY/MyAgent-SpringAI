@@ -1,8 +1,5 @@
 -- MyAgent 数据库初始化脚本
-
-CREATE DATABASE IF NOT EXISTS myagent DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
-USE myagent;
+-- 兼容 Docker MySQL init (docker-entrypoint-initdb.d) 和 Spring Boot SQL init
 
 -- 会话表
 CREATE TABLE IF NOT EXISTS chat_session (
@@ -88,7 +85,7 @@ CREATE TABLE IF NOT EXISTS task_execution_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行日志表';
 
 -- 插入默认意图配置
-INSERT INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES
+INSERT IGNORE INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES
 ('CHAT', '闲聊问答', '日常对话、闲聊', '["你好","嗨","在吗","怎么样","聊天","hello","hi"]', 10, 1, 0),
 ('KNOWLEDGE_QUERY', '知识查询', '询问知识、概念、定义', '["什么是","怎么","如何","解释","定义","介绍","为什么","说明"]', 8, 1, 1),
 ('TASK_PLAN', '任务规划', '需要多步骤完成的复杂任务', '["分析","比较","总结","规划","整理","对比","评估","方案"]', 6, 1, 1),

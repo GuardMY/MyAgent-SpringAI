@@ -3,24 +3,30 @@ import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   getModels, getConfig, updateLlmConfig, getAgentStatus,
-  type LlmProvider,
+  getIntents, updateIntent,
+  type LlmProvider, type IntentRecord,
 } from '@/api/config'
 
 const activeProvider = ref('openai')
 const providers = ref<LlmProvider[]>([])
 const agentStatus = ref<Record<string, any>>({})
 const fullConfig = ref<Record<string, any>>({})
+const intents = ref<IntentRecord[]>([])
+const editingIntent = ref<IntentRecord | null>(null)
+const editDialogVisible = ref(false)
 
 async function loadData() {
   try {
-    const [modelsRes, configRes, statusRes] = await Promise.all([
+    const [modelsRes, configRes, statusRes, intentsRes] = await Promise.all([
       getModels(),
       getConfig(),
       getAgentStatus(),
+      getIntents(),
     ])
     providers.value = modelsRes.data || []
     fullConfig.value = (configRes as any).data || {}
     agentStatus.value = (statusRes as any).data || {}
+    intents.value = intentsRes.data || []
   } catch {}
 }
 
@@ -30,6 +36,29 @@ async function handleSwitchProvider() {
     ElMessage.success('模型切换成功')
     await loadData()
   } catch {}
+}
+
+function handleEditIntent(row: IntentRecord) {
+  editingIntent.value = { ...row }
+  editDialogVisible.value = true
+}
+
+async function handleSaveIntent() {
+  if (!editingIntent.value) return
+  try {
+    await updateIntent(editingIntent.value.id, editingIntent.value)
+    ElMessage.success('意图配置更新成功')
+    editDialogVisible.value = false
+    await loadData()
+  } catch {}
+}
+
+const intentLabels: Record<string, string> = {
+  CHAT: '闲聊',
+  TOOL_CALL: '工具调用',
+  TASK_PLAN: '任务规划',
+  KNOWLEDGE_QUERY: '知识查询',
+  RAG_SEARCH: '文档检索',
 }
 
 onMounted(() => loadData())
@@ -43,6 +72,37 @@ onMounted(() => loadData())
     </div>
 
     <div class="config-content">
+      <!-- Agent 状态卡片 -->
+      <el-card class="config-card">
+        <template #header>
+          <div class="card-title">
+            <el-icon><Monitor /></el-icon>
+            <span>Agent 运行状态</span>
+            <el-tag type="success" size="small" style="margin-left: 8px">
+              {{ agentStatus.status || 'unknown' }}
+            </el-tag>
+          </div>
+        </template>
+
+        <div v-if="agentStatus.llm_providers" class="status-grid">
+          <div
+            v-for="(info, name) in agentStatus.llm_providers"
+            :key="name"
+            class="status-item"
+          >
+            <div class="status-indicator" :class="(info as any).healthy ? 'online' : 'offline'" />
+            <span class="status-label">{{ name }}</span>
+            <span class="status-model">{{ (info as any).model }}</span>
+            <el-tag
+              :type="(info as any).healthy ? 'success' : 'danger'"
+              size="small"
+            >
+              {{ (info as any).healthy ? '在线' : '离线' }}
+            </el-tag>
+          </div>
+        </div>
+      </el-card>
+
       <!-- LLM 配置卡片 -->
       <el-card class="config-card">
         <template #header>
@@ -91,34 +151,47 @@ onMounted(() => loadData())
         </el-table>
       </el-card>
 
-      <!-- Agent 状态卡片 -->
+      <!-- 意图配置卡片 -->
       <el-card class="config-card">
         <template #header>
           <div class="card-title">
-            <el-icon><Monitor /></el-icon>
-            <span>Agent 运行状态</span>
-            <el-tag type="success" size="small" style="margin-left: 8px">
-              {{ agentStatus.status || 'unknown' }}
-            </el-tag>
+            <el-icon><Aim /></el-icon>
+            <span>意图识别规则配置</span>
           </div>
         </template>
 
-        <div v-if="agentStatus.llm_providers" class="status-grid">
-          <div
-            v-for="(info, name) in agentStatus.llm_providers"
-            :key="name"
-            class="status-item"
-          >
-            <span class="status-label">{{ name }}</span>
-            <el-tag
-              :type="(info as any).healthy ? 'success' : 'danger'"
-              size="small"
-            >
-              {{ (info as any).healthy ? '在线' : '离线' }}
-            </el-tag>
-            <span class="status-model">{{ (info as any).model }}</span>
-          </div>
-        </div>
+        <el-table :data="intents" size="small">
+          <el-table-column prop="intentName" label="意图名称" width="150" />
+          <el-table-column label="意图类型" width="120">
+            <template #default="{ row }">
+              <el-tag size="small" type="info">
+                {{ intentLabels[row.intentType] || row.intentType }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="pattern" label="匹配规则" min-width="200">
+            <template #default="{ row }">
+              <code class="pattern-code">{{ row.pattern }}</code>
+            </template>
+          </el-table-column>
+          <el-table-column prop="priority" label="优先级" width="80" sortable />
+          <el-table-column label="状态" width="80">
+            <template #default="{ row }">
+              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
+                {{ row.enabled ? '启用' : '禁用' }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="100">
+            <template #default="{ row }">
+              <el-button text type="primary" size="small" @click="handleEditIntent(row)">
+                编辑
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <el-empty v-if="intents.length === 0" description="暂无意图规则数据" :image-size="60" />
       </el-card>
 
       <!-- 上下文配置卡片 -->
@@ -137,22 +210,6 @@ onMounted(() => loadData())
         </el-descriptions>
       </el-card>
 
-      <!-- 意图配置卡片 -->
-      <el-card class="config-card" v-if="fullConfig.intent">
-        <template #header>
-          <div class="card-title">
-            <el-icon><Aim /></el-icon>
-            <span>意图识别配置</span>
-          </div>
-        </template>
-        <el-descriptions :column="2" border size="small">
-          <el-descriptions-item label="缓存启用">{{ fullConfig.intent.cacheEnabled ? '是' : '否' }}</el-descriptions-item>
-          <el-descriptions-item label="缓存TTL">{{ fullConfig.intent.cacheTtlSeconds }}秒</el-descriptions-item>
-          <el-descriptions-item label="规则阈值">{{ fullConfig.intent.rulePriorityThreshold }}</el-descriptions-item>
-          <el-descriptions-item label="LLM兜底">{{ fullConfig.intent.llmFallbackEnabled ? '是' : '否' }}</el-descriptions-item>
-        </el-descriptions>
-      </el-card>
-
       <!-- 规划器配置卡片 -->
       <el-card class="config-card" v-if="fullConfig.planner">
         <template #header>
@@ -168,6 +225,41 @@ onMounted(() => loadData())
         </el-descriptions>
       </el-card>
     </div>
+
+    <!-- 意图编辑对话框 -->
+    <el-dialog v-model="editDialogVisible" title="编辑意图规则" width="500px">
+      <el-form v-if="editingIntent" label-width="100px">
+        <el-form-item label="意图名称">
+          <el-input v-model="editingIntent.intentName" />
+        </el-form-item>
+        <el-form-item label="意图类型">
+          <el-select v-model="editingIntent.intentType" style="width: 100%">
+            <el-option
+              v-for="(label, value) in intentLabels"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="匹配规则">
+          <el-input v-model="editingIntent.pattern" type="textarea" :rows="2" />
+        </el-form-item>
+        <el-form-item label="优先级">
+          <el-input-number v-model="editingIntent.priority" :min="0" :max="100" />
+        </el-form-item>
+        <el-form-item label="启用状态">
+          <el-switch v-model="editingIntent.enabled" />
+        </el-form-item>
+        <el-form-item label="描述">
+          <el-input v-model="editingIntent.description" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="handleSaveIntent">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -197,7 +289,7 @@ onMounted(() => loadData())
   display: flex;
   flex-direction: column;
   gap: 20px;
-  max-width: 900px;
+  max-width: 1000px;
 }
 
 .config-card {
@@ -213,28 +305,54 @@ onMounted(() => loadData())
 }
 
 .status-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .status-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px;
+  gap: 10px;
+  padding: 14px 16px;
   background: #f5f7fa;
   border-radius: 8px;
+}
+
+.status-indicator {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.status-indicator.online {
+  background: #67c23a;
+  box-shadow: 0 0 6px rgba(103, 194, 58, 0.4);
+}
+
+.status-indicator.offline {
+  background: #f56c6c;
+  box-shadow: 0 0 6px rgba(245, 108, 108, 0.4);
 }
 
 .status-label {
   font-weight: 500;
   font-size: 14px;
+  min-width: 80px;
 }
 
 .status-model {
   font-size: 12px;
   color: #909399;
-  margin-left: auto;
+  flex: 1;
+}
+
+.pattern-code {
+  font-size: 12px;
+  background: #f5f7fa;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-family: 'Fira Code', 'Consolas', monospace;
 }
 </style>

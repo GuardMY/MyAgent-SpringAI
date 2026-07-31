@@ -21,6 +21,13 @@ spring:
       idle-timeout: 300000
       max-lifetime: 1200000
 
+  # SQL schema initialization (dev mode; disabled for docker profile)
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema.sql
+      continue-on-error: true
+
   # Redis
   data:
     redis:

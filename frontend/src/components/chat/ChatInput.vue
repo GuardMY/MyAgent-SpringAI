@@ -4,8 +4,13 @@ import { Promotion } from '@element-plus/icons-vue'
 import { getModels, type LlmProvider } from '@/api/config'
 import { useChatStore } from '@/stores/chat'
 
+const props = defineProps<{
+  streamMode: boolean
+}>()
+
 const emit = defineEmits<{
   send: [message: string]
+  'update:streamMode': [value: boolean]
 }>()
 
 const chatStore = useChatStore()
@@ -24,6 +29,10 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     handleSend()
   }
+}
+
+function toggleStreamMode() {
+  emit('update:streamMode', !props.streamMode)
 }
 
 onMounted(async () => {
@@ -59,6 +68,18 @@ onMounted(async () => {
             </el-tag>
           </el-option>
         </el-select>
+
+        <el-tooltip :content="streamMode ? '流式输出 (点击切换同步)' : '同步输出 (点击切换流式)'" placement="top">
+          <el-button
+            size="small"
+            :type="streamMode ? 'success' : 'info'"
+            :icon="streamMode ? 'VideoPlay' : 'VideoPause'"
+            text
+            @click="toggleStreamMode"
+          >
+            {{ streamMode ? '流式' : '同步' }}
+          </el-button>
+        </el-tooltip>
       </div>
       <textarea
         v-model="input"
@@ -104,6 +125,9 @@ onMounted(async () => {
 }
 
 .input-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin-bottom: 8px;
 }
 

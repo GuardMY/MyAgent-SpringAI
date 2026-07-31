@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { marked } from 'marked'
+import TokenUsage from '@/components/agent/TokenUsage.vue'
 
 const props = defineProps<{
   role: string
   content: string
   intentType?: string
   tokenCount?: number
+  tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number } | null
   timestamp?: string
 }>()
 
@@ -34,6 +36,28 @@ const intentLabel = computed(() => {
   }
   return labels[props.intentType] || props.intentType
 })
+
+const intentTagType = computed(() => {
+  if (!props.intentType) return 'info'
+  const types: Record<string, string> = {
+    CHAT: '',
+    TOOL_CALL: 'warning',
+    TASK_PLAN: 'primary',
+    KNOWLEDGE_QUERY: 'success',
+    RAG_SEARCH: 'danger',
+  }
+  return types[props.intentType] || 'info'
+})
+
+const formattedTime = computed(() => {
+  if (!props.timestamp) return ''
+  const d = new Date(props.timestamp)
+  return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+})
+
+const showTokenUsage = computed(() => {
+  return props.tokenUsage && (props.tokenUsage.promptTokens > 0 || props.tokenUsage.totalTokens > 0)
+})
 </script>
 
 <template>
@@ -44,12 +68,26 @@ const intentLabel = computed(() => {
     <div class="message-body">
       <div class="message-header">
         <span class="role-name">{{ roleLabel }}</span>
-        <el-tag v-if="intentLabel && role === 'assistant'" size="small" type="info" effect="plain">
+        <el-tag
+          v-if="intentLabel && role === 'assistant'"
+          size="small"
+          :type="intentTagType as any"
+          effect="plain"
+        >
           {{ intentLabel }}
         </el-tag>
-        <span v-if="tokenCount" class="token-count">{{ tokenCount }} tokens</span>
+        <span class="message-time">{{ formattedTime }}</span>
+        <span v-if="tokenCount && !showTokenUsage" class="token-count">{{ tokenCount }} tokens</span>
       </div>
       <div class="message-content" v-html="renderedContent" />
+      <!-- Token用量详情 -->
+      <div v-if="showTokenUsage" class="token-usage-row">
+        <TokenUsage
+          :prompt-tokens="tokenUsage!.promptTokens"
+          :completion-tokens="tokenUsage!.completionTokens"
+          :total-tokens="tokenUsage!.totalTokens"
+        />
+      </div>
     </div>
   </div>
 </template>
@@ -91,6 +129,11 @@ const intentLabel = computed(() => {
   color: #303133;
 }
 
+.message-time {
+  font-size: 11px;
+  color: #c0c4cc;
+}
+
 .token-count {
   font-size: 11px;
   color: #c0c4cc;
@@ -108,5 +151,10 @@ const intentLabel = computed(() => {
   padding: 12px 16px;
   border-radius: 12px 4px 12px 12px;
   max-width: 80%;
+}
+
+.token-usage-row {
+  margin-top: 10px;
+  display: inline-block;
 }
 </style>

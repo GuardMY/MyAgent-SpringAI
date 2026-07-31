@@ -2,20 +2,23 @@
 import { ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useChatStore } from '@/stores/chat'
-import { getSessions, createSession, deleteSession, type ChatSession } from '@/api/chat'
-import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny } from '@element-plus/icons-vue'
-import { ElMessageBox } from 'element-plus'
+import { getSessions, createSession, deleteSession, renameSession, type ChatSession } from '@/api/chat'
+import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny, Switch } from '@element-plus/icons-vue'
+import { ElMessageBox, ElMessage } from 'element-plus'
 
 const router = useRouter()
 const route = useRoute()
 const chatStore = useChatStore()
 
 const sessions = ref<ChatSession[]>([])
+const renamingSession = ref<number | null>(null)
+const renameInput = ref('')
 
 const menuItems = [
   { path: '/chat', title: '对话', icon: ChatDotRound },
   { path: '/config', title: '配置管理', icon: Setting },
   { path: '/memory', title: '记忆管理', icon: Coin },
+  { path: '/tools', title: '工具管理', icon: Switch },
 ]
 
 function isActive(path: string) {
@@ -66,6 +69,32 @@ function selectSession(session: ChatSession) {
   router.push('/chat')
 }
 
+// 重命名会话
+function startRename(session: ChatSession) {
+  renamingSession.value = session.id
+  renameInput.value = session.sessionName
+}
+
+async function confirmRename(session: ChatSession) {
+  const newName = renameInput.value.trim()
+  if (!newName || newName === session.sessionName) {
+    renamingSession.value = null
+    return
+  }
+  try {
+    await renameSession(session.id, newName)
+    session.sessionName = newName
+    ElMessage.success('会话已重命名')
+    await loadSessions()
+  } catch {}
+  renamingSession.value = null
+}
+
+function cancelRename() {
+  renamingSession.value = null
+  renameInput.value = ''
+}
+
 onMounted(() => {
   loadSessions()
 })
@@ -113,17 +142,43 @@ onMounted(() => {
           :class="{ active: chatStore.currentSessionId === session.id }"
           @click="selectSession(session)"
         >
-          <span class="session-name">{{ session.sessionName || '新对话' }}</span>
-          <el-button
-            :icon="Delete"
-            size="small"
-            text
-            class="delete-btn"
-            @click.stop="handleDeleteSession(session)"
-          />
+          <!-- 重命名状态 -->
+          <template v-if="renamingSession === session.id">
+            <input
+              v-model="renameInput"
+              class="rename-input"
+              @keydown.enter="confirmRename(session)"
+              @keydown.escape="cancelRename"
+              @blur="confirmRename(session)"
+              @click.stop
+              ref="renameInputRef"
+              autofocus
+            />
+          </template>
+          <template v-else>
+            <span class="session-name">{{ session.sessionName || '新对话' }}</span>
+          </template>
+          <div class="session-actions">
+            <el-button
+              size="small"
+              text
+              class="action-btn"
+              @click.stop="startRename(session)"
+              title="重命名"
+            >
+              <el-icon :size="12"><EditPen /></el-icon>
+            </el-button>
+            <el-button
+              :icon="Delete"
+              size="small"
+              text
+              class="delete-btn"
+              @click.stop="handleDeleteSession(session)"
+            />
+          </div>
         </div>
         <div v-if="sessions.length === 0" class="empty-sessions">
-          暂无会话
+          暂无会话，点击 + 创建
         </div>
       </div>
     </div>
@@ -254,12 +309,36 @@ onMounted(() => {
   white-space: nowrap;
 }
 
+.rename-input {
+  flex: 1;
+  border: 1px solid var(--primary-color);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 13px;
+  outline: none;
+  font-family: inherit;
+  background: #fff;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.action-btn {
+  opacity: 0;
+  transition: opacity 0.2s;
+  padding: 2px;
+}
+
 .delete-btn {
   opacity: 0;
   transition: opacity 0.2s;
 }
 
-.session-item:hover .delete-btn {
+.session-item:hover .delete-btn,
+.session-item:hover .action-btn {
   opacity: 1;
 }
 

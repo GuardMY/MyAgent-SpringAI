@@ -25,6 +25,12 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/MemoryView.vue'),
         meta: { title: '记忆管理' },
       },
+      {
+        path: 'tools',
+        name: 'Tools',
+        component: () => import('@/views/ToolsView.vue'),
+        meta: { title: '工具管理' },
+      },
     ],
   },
 ]

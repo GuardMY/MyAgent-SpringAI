@@ -1,0 +1,79 @@
+package com.myagent.controller;
+
+import com.myagent.dao.dto.ApiResponse;
+import com.myagent.plugin.tool.ToolDefinition;
+import com.myagent.plugin.tool.ToolRegistry;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 工具管理控制器
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/tools")
+@RequiredArgsConstructor
+@CrossOrigin(origins = "*")
+public class ToolController {
+
+    private final ToolRegistry toolRegistry;
+
+    /**
+     * 获取所有已注册工具
+     */
+    @GetMapping
+    public ApiResponse<List<ToolDefinition>> getAllTools() {
+        return ApiResponse.success(toolRegistry.getAllTools());
+    }
+
+    /**
+     * 获取工具详情
+     */
+    @GetMapping("/{name}")
+    public ApiResponse<ToolDefinition> getTool(@PathVariable String name) {
+        ToolDefinition tool = toolRegistry.getTool(name);
+        if (tool == null) {
+            return ApiResponse.error(404, "工具不存在: " + name);
+        }
+        return ApiResponse.success(tool);
+    }
+
+    /**
+     * 注册工具
+     */
+    @PostMapping
+    public ApiResponse<Void> registerTool(@RequestBody ToolDefinition tool) {
+        toolRegistry.register(tool);
+        return ApiResponse.success();
+    }
+
+    /**
+     * 卸载工具
+     */
+    @DeleteMapping("/{name}")
+    public ApiResponse<Void> unregisterTool(@PathVariable String name) {
+        toolRegistry.unregister(name);
+        return ApiResponse.success();
+    }
+
+    /**
+     * 获取工具统计
+     */
+    @GetMapping("/stats")
+    public ApiResponse<Map<String, Object>> getStats() {
+        List<ToolDefinition> all = toolRegistry.getAllTools();
+        long functionCount = all.stream().filter(t -> "function".equals(t.getCategory())).count();
+        long apiCount = all.stream().filter(t -> "api".equals(t.getCategory())).count();
+        long mcpCount = all.stream().filter(t -> "mcp".equals(t.getCategory())).count();
+        return ApiResponse.success(Map.of(
+                "total", toolRegistry.size(),
+                "function", functionCount,
+                "api", apiCount,
+                "mcp", mcpCount
+        ));
+    }
+}
