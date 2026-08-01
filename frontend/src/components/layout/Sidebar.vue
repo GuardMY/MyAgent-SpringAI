@@ -104,7 +104,7 @@ onMounted(() => {
   <aside class="sidebar">
     <!-- Logo -->
     <div class="logo">
-      <Sunny class="logo-icon" />
+      <el-icon :size="22" class="logo-icon"><Sunny /></el-icon>
       <span class="logo-text">MyAgent</span>
     </div>
 
@@ -215,7 +215,6 @@ onMounted(() => {
 }
 
 .logo-icon {
-  font-size: 24px;
   color: var(--primary-color);
 }
 
