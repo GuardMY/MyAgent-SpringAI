@@ -5,16 +5,16 @@
 
     <!--
     ==============================================================
-    国内服务器: 取消注释 mirror 块启用阿里云镜像加速。
-    mirrorOf=* 表示通配所有仓库 (central + spring-milestones + ...)
-    一律走阿里云，避免任何直连海外。
+    阿里云镜像加速 Maven Central。
+    mirrorOf=central 仅代理中央仓库，Spring Milestones/Snapshots
+    等非 Central 仓库直连源站，避免找不到里程碑版本构件。
     ==============================================================
     -->
     
     <mirrors>
         <mirror>
             <id>aliyun-public</id>
-            <mirrorOf>*</mirrorOf>
+            <mirrorOf>central</mirrorOf>
             <url>https://maven.aliyun.com/repository/public</url>
         </mirror>
     </mirrors>

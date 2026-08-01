@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { Promotion } from '@element-plus/icons-vue'
-import { getModels, type LlmProvider } from '@/api/config'
+import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { Promotion, VideoPlay, VideoPause } from '@element-plus/icons-vue'
+import { getModels, subscribeModelHealth, type LlmProvider, type HealthUpdateEvent } from '@/api/config'
 import { useChatStore } from '@/stores/chat'
 
 const props = defineProps<{
@@ -16,6 +16,11 @@ const emit = defineEmits<{
 const chatStore = useChatStore()
 const input = ref('')
 const providers = ref<LlmProvider[]>([])
+
+/** SSE EventSource 实例 */
+let healthEventSource: EventSource | null = null
+
+const streamIcon = computed(() => props.streamMode ? VideoPlay : VideoPause)
 
 function handleSend() {
   const content = input.value.trim()
@@ -35,6 +40,14 @@ function toggleStreamMode() {
   emit('update:streamMode', !props.streamMode)
 }
 
+/** SSE 推送：实时更新 provider 健康状态 */
+function handleHealthUpdate(event: HealthUpdateEvent) {
+  const idx = providers.value.findIndex(p => p.provider === event.provider)
+  if (idx >= 0) {
+    providers.value[idx] = { ...providers.value[idx], model: event.model, healthy: event.healthy }
+  }
+}
+
 onMounted(async () => {
   try {
     const res = await getModels()
@@ -43,6 +56,15 @@ onMounted(async () => {
       chatStore.setSelectedModel(providers.value[0].provider)
     }
   } catch {}
+  // 订阅 SSE 实时健康状态推送
+  healthEventSource = subscribeModelHealth(handleHealthUpdate)
+})
+
+onUnmounted(() => {
+  if (healthEventSource) {
+    healthEventSource.close()
+    healthEventSource = null
+  }
 })
 </script>
 
@@ -73,7 +95,7 @@ onMounted(async () => {
           <el-button
             size="small"
             :type="streamMode ? 'success' : 'info'"
-            :icon="streamMode ? 'VideoPlay' : 'VideoPause'"
+            :icon="streamIcon"
             text
             @click="toggleStreamMode"
           >
@@ -105,30 +127,33 @@ onMounted(async () => {
 
 <style scoped>
 .chat-input-container {
-  padding: 16px 20px;
+  padding: 12px 20px 16px;
   background: #fff;
   border-top: 1px solid var(--border-color);
+  flex-shrink: 0;
 }
 
 .input-wrapper {
   max-width: 900px;
   margin: 0 auto;
   border: 1px solid #dcdfe6;
-  border-radius: 12px;
-  padding: 12px 16px;
-  transition: border-color 0.2s;
+  border-radius: var(--radius-lg);
+  padding: 10px 16px;
+  transition: all var(--transition-fast);
+  background: #fff;
 }
 
 .input-wrapper:focus-within {
   border-color: var(--primary-color);
-  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.1);
+  box-shadow: 0 0 0 3px rgba(64, 158, 255, 0.1);
 }
 
 .input-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
+  gap: 12px;
 }
 
 .model-select {
@@ -143,12 +168,13 @@ onMounted(async () => {
   font-size: 14px;
   line-height: 1.6;
   font-family: inherit;
-  color: #303133;
+  color: var(--text-primary);
   background: transparent;
+  min-height: 44px;
 }
 
 .input-textarea::placeholder {
-  color: #c0c4cc;
+  color: var(--text-placeholder);
 }
 
 .input-actions {
@@ -156,11 +182,12 @@ onMounted(async () => {
   align-items: center;
   justify-content: flex-end;
   gap: 12px;
-  padding-top: 8px;
+  padding-top: 6px;
 }
 
 .char-count {
-  font-size: 12px;
-  color: #c0c4cc;
+  font-size: 11px;
+  color: var(--text-placeholder);
+  font-variant-numeric: tabular-nums;
 }
 </style>

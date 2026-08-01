@@ -6,12 +6,16 @@ import com.myagent.config.LlmConfig;
 import com.myagent.config.PlannerConfig;
 import com.myagent.core.intent.IntentService;
 import com.myagent.core.llm.LlmClientFactory;
+import com.myagent.core.llm.SseBroadcaster;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.dao.entity.IntentRecord;
 import com.myagent.dao.mapper.IntentRecordMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,6 +25,7 @@ import java.util.stream.Collectors;
 /**
  * 配置管理控制器
  */
+@Slf4j
 @RestController
 @RequestMapping("/api/config")
 @RequiredArgsConstructor
@@ -35,9 +40,11 @@ public class ConfigController {
     private final IntentRecordMapper intentRecordMapper;
     private final TokenStatisticsService tokenStatisticsService;
     private final IntentService intentService;
+    private final SseBroadcaster sseBroadcaster;
 
     /**
      * 获取可用LLM模型列表
+     * 返回缓存状态（毫秒级），同时触发后台异步健康检查
      */
     @GetMapping("/models")
     public ApiResponse<List<Map<String, Object>>> getModels() {
@@ -46,11 +53,24 @@ public class ConfigController {
                     Map<String, Object> info = new LinkedHashMap<>();
                     info.put("provider", entry.getKey());
                     info.put("model", entry.getValue().getModelName());
-                    info.put("healthy", entry.getValue().healthCheck());
+                    // 使用缓存状态，避免阻塞等待真实HTTP健康检查
+                    info.put("healthy", entry.getValue().getCachedHealthStatus());
+                    // 触发后台异步健康检查（缓存未过期则跳过）
+                    entry.getValue().refreshHealthAsync();
                     return info;
                 })
                 .collect(Collectors.toList());
         return ApiResponse.success(models);
+    }
+
+    /**
+     * SSE 实时订阅 — 当 LLM 健康状态变更时推送更新
+     * 前端通过 EventSource 连接此端点接收实时健康状态
+     */
+    @GetMapping(value = "/models/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter streamModels() {
+        log.info("SSE subscription requested for model health updates");
+        return sseBroadcaster.subscribe();
     }
 
     /**

@@ -2,6 +2,7 @@ package com.myagent.controller;
 
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.plugin.tool.ToolDefinition;
+import com.myagent.plugin.tool.ToolExecutor;
 import com.myagent.plugin.tool.ToolRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -71,9 +72,41 @@ public class ToolController {
         long mcpCount = all.stream().filter(t -> "mcp".equals(t.getCategory())).count();
         return ApiResponse.success(Map.of(
                 "total", toolRegistry.size(),
+                "executable", toolRegistry.executableCount(),
                 "function", functionCount,
                 "api", apiCount,
                 "mcp", mcpCount
         ));
+    }
+
+    /**
+     * 执行工具 (预留)
+     */
+    @PostMapping("/{name}/execute")
+    public ApiResponse<Map<String, Object>> executeTool(
+            @PathVariable String name,
+            @RequestBody Map<String, Object> parameters) {
+        ToolExecutor executor = toolRegistry.getExecutor(name);
+        if (executor == null) {
+            return ApiResponse.error(404, "工具未注册或无可执行实现: " + name);
+        }
+        ToolExecutor.ToolResult result = toolRegistry.executeTool(name, parameters);
+        if (result.success()) {
+            return ApiResponse.success(Map.of(
+                    "tool", name,
+                    "result", result.content(),
+                    "duration_ms", result.durationMs()
+            ));
+        } else {
+            return ApiResponse.error(500, result.errorMessage());
+        }
+    }
+
+    /**
+     * 获取工具调用统计
+     */
+    @GetMapping("/{name}/stats")
+    public ApiResponse<Map<String, Object>> getToolInvocationStats(@PathVariable String name) {
+        return ApiResponse.success(toolRegistry.getToolInvocationStats(name));
     }
 }

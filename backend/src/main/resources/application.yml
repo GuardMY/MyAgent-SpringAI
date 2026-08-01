@@ -43,6 +43,17 @@ spring:
           min-idle: 4
           max-wait: 3000ms
 
+  # Mail (SendEmailTool)
+  mail:
+    host: ${MAIL_HOST:smtp.example.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.starttls.required: true
+
   # Spring AI
   ai:
     openai:
@@ -130,6 +141,82 @@ myagent:
     max-subtasks: 10
     max-retries-per-task: 3
     default-strategy: cot  # direct | simple | cot
+
+  # Auth / Security (预留)
+  auth:
+    jwt:
+      secret: ${JWT_SECRET:myagent-springai-default-jwt-secret-key-2025}
+      access-token-expiration: 3600000    # 1小时
+      refresh-token-expiration: 604800000 # 7天
+
+  # RocketMQ (预留)
+  rocketmq:
+    name-server: ${ROCKETMQ_NAMESRV_ADDR:localhost:9876}
+    producer:
+      group: myagent-producer-group
+    consumer:
+      group: myagent-consumer-group
+
+  # ─── Tool System Configuration (v0.2) ──────────────────────────────
+  tool:
+
+    # ── Web Search (对标 ChatGPT Browsing / Claude Web Search) ──
+    web-search:
+      enabled: true
+      provider: brave          # brave | serpapi | bing
+      api-key: ${WEB_SEARCH_API_KEY:}
+      base-url: https://api.search.brave.com/res/v1/web/search
+      max-results: 10
+      timeout: 15000
+      safe-search: true
+
+    # ── Code Executor (对标 ChatGPT Code Interpreter) ──
+    code-executor:
+      mode: process            # process | docker (生产环境用docker)
+      docker-image: python:3.12-slim
+      memory-limit-mb: 256
+      cpu-limit: 512
+      execution-timeout: 30000
+      max-output-size: 102400
+      allowed-languages:
+        - python
+        - javascript
+      blocked-keywords:
+        - os.system
+        - subprocess
+        - __import__
+        - eval(
+        - exec(
+        - open(
+        - shutil
+        - socket
+      work-dir: /tmp/myagent-code-executor
+
+    # ── Image Generation (对标 ChatGPT DALL·E) ──
+    image-gen:
+      provider: openai         # openai | dashscope
+      api-key: ${IMAGE_GEN_API_KEY:}
+      base-url: https://api.openai.com/v1/images/generations
+      model: dall-e-3
+      default-size: 1024x1024
+      default-quality: standard
+      n: 1
+      timeout: 60000
+
+    # ── MCP Client (对标 Claude MCP / Cursor MCP) ──
+    mcp:
+      enabled: false           # 按需启用
+      timeout: 30000
+      servers:
+        # 示例: 接入本地 filesystem MCP Server
+        # - name: filesystem
+        #   transport: stdio
+        #   command: npx
+        #   args: ["-y", "@anthropic/mcp-filesystem", "/tmp"]
+        # 示例: 接入远程 MCP Server
+        # - name: weather
+        #   transport: sse
+        #   url: https://mcp-server.example.com
 
 # Logging
 logging:

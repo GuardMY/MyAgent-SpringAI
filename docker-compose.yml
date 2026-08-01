@@ -129,6 +129,36 @@ services:
   #   networks:
   #     - myagent-net
 
+  # ==================== (可选) RocketMQ 消息队列 ====================
+  # 三期迭代接入，取消注释以启用
+  # 注意: 需要先创建 RocketMQ 相关目录
+  # rocketmq-namesrv:
+  #   image: apache/rocketmq:5.2.0
+  #   container_name: myagent-rocketmq-namesrv
+  #   restart: unless-stopped
+  #   command: sh mqnamesrv
+  #   environment:
+  #     JAVA_OPT_EXT: "-Xms256m -Xmx512m"
+  #   volumes:
+  #     - rocketmq_namesrv_data:/home/rocketmq/store
+  #   networks:
+  #     - myagent-net
+  #
+  # rocketmq-broker:
+  #   image: apache/rocketmq:5.2.0
+  #   container_name: myagent-rocketmq-broker
+  #   restart: unless-stopped
+  #   command: sh mqbroker -n myagent-rocketmq-namesrv:9876
+  #   environment:
+  #     JAVA_OPT_EXT: "-Xms512m -Xmx1g"
+  #     NAMESRV_ADDR: myagent-rocketmq-namesrv:9876
+  #   volumes:
+  #     - rocketmq_broker_data:/home/rocketmq/store
+  #   depends_on:
+  #     - rocketmq-namesrv
+  #   networks:
+  #     - myagent-net
+
 # ==================== 存储卷 ====================
 volumes:
   mysql_data:
@@ -136,6 +166,10 @@ volumes:
   redis_data:
     driver: local
   # ollama_data:
+  #   driver: local
+  # rocketmq_namesrv_data:
+  #   driver: local
+  # rocketmq_broker_data:
   #   driver: local
 
 # ==================== 网络 ====================

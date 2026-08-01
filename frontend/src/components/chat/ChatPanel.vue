@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, nextTick } from 'vue'
+import { Cpu } from '@element-plus/icons-vue'
 import { useChatStore } from '@/stores/chat'
 import MessageBubble from './MessageBubble.vue'
 import TaskPlanCard from '@/components/agent/TaskPlanCard.vue'
@@ -86,7 +87,7 @@ watch(
     <!-- 流式输出 -->
     <div v-if="chatStore.streamingContent" class="streaming-bubble">
       <div class="streaming-avatar">
-        <el-avatar :size="36" icon="Cpu" />
+        <el-avatar :size="36" :icon="Cpu" />
       </div>
       <div class="streaming-body">
         <div class="streaming-header">
@@ -113,8 +114,10 @@ watch(
   flex: 1;
   overflow-y: auto;
   padding: 20px 0;
+  scroll-behavior: smooth;
 }
 
+/* ---- Empty state ---- */
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -126,24 +129,27 @@ watch(
 }
 
 .empty-icon {
-  margin-bottom: 20px;
+  margin-bottom: 24px;
+  opacity: 0.6;
 }
 
 .empty-state h2 {
-  font-size: 24px;
-  color: #303133;
+  font-size: 26px;
+  color: var(--text-primary);
   margin-bottom: 8px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
 }
 
 .empty-state p {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 15px;
-  margin-bottom: 32px;
+  margin-bottom: 40px;
 }
 
 .feature-cards {
   display: flex;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -152,21 +158,34 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 12px 20px;
+  padding: 14px 22px;
   background: #fff;
-  border-radius: 10px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
-  color: #606266;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-secondary);
   font-size: 14px;
+  transition: all var(--transition-fast);
+  border: 1px solid transparent;
 }
 
+.feature-card:hover {
+  border-color: var(--primary-color);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+
+.feature-card :deep(.el-icon) {
+  color: var(--primary-color);
+}
+
+/* ---- Intent bar ---- */
 .intent-bar {
   max-width: 900px;
   margin: 0 auto 4px;
   padding: 0 20px;
 }
 
-/* 流式输出样式 */
+/* ---- Streaming bubble ---- */
 .streaming-bubble {
   display: flex;
   gap: 12px;
@@ -176,6 +195,10 @@ watch(
   width: 100%;
   background: #fff;
   border-bottom: 1px solid #f0f0f0;
+}
+
+.streaming-avatar {
+  flex-shrink: 0;
 }
 
 .streaming-body {
@@ -209,13 +232,14 @@ watch(
   50% { opacity: 0.3; }
 }
 
+/* ---- Loading ---- */
 .loading-indicator {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   padding: 30px;
-  color: #909399;
+  color: var(--text-muted);
   font-size: 14px;
 }
 </style>

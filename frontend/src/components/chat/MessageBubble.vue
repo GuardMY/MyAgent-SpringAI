@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { marked } from 'marked'
+import { UserFilled, Cpu } from '@element-plus/icons-vue'
 import TokenUsage from '@/components/agent/TokenUsage.vue'
 
 const props = defineProps<{
@@ -17,7 +18,7 @@ const roleLabel = computed(() => {
 })
 
 const avatarIcon = computed(() => {
-  return props.role === 'user' ? 'UserFilled' : 'Cpu'
+  return props.role === 'user' ? UserFilled : Cpu
 })
 
 const renderedContent = computed(() => {
@@ -100,6 +101,7 @@ const showTokenUsage = computed(() => {
   max-width: 900px;
   margin: 0 auto;
   width: 100%;
+  animation: fadeIn 0.25s ease;
 }
 
 .message-bubble.user {
@@ -109,6 +111,10 @@ const showTokenUsage = computed(() => {
 .message-bubble.assistant {
   background: #fff;
   border-bottom: 1px solid #f0f0f0;
+}
+
+.message-avatar {
+  flex-shrink: 0;
 }
 
 .message-body {
@@ -121,40 +127,57 @@ const showTokenUsage = computed(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+  flex-wrap: wrap;
 }
 
 .role-name {
   font-weight: 600;
   font-size: 14px;
-  color: #303133;
+  color: var(--text-primary);
 }
 
 .message-time {
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
 }
 
 .token-count {
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
   margin-left: auto;
 }
 
 .message-content {
   font-size: 14px;
-  color: #303133;
+  color: var(--text-primary);
   line-height: 1.7;
 }
 
 .message-bubble.user .message-content {
-  background: #ecf5ff;
+  background: var(--primary-light);
   padding: 12px 16px;
-  border-radius: 12px 4px 12px 12px;
+  border-radius: var(--radius-lg) 4px var(--radius-lg) var(--radius-lg);
   max-width: 80%;
+  word-break: break-word;
+}
+
+.message-bubble.user .message-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.message-bubble.user .message-header {
+  flex-direction: row-reverse;
 }
 
 .token-usage-row {
   margin-top: 10px;
   display: inline-block;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 </style>

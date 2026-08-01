@@ -3,6 +3,7 @@ package com.myagent.service;
 import com.myagent.core.context.ContextManager;
 import com.myagent.core.intent.IntentResult;
 import com.myagent.core.intent.IntentService;
+import com.myagent.core.intent.IntentType;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.llm.LlmParam;
@@ -12,6 +13,7 @@ import com.myagent.core.planner.TaskPlan;
 import com.myagent.core.planner.TaskPlanner;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ChatResponse;
+import com.myagent.service.ToolCallingService.ToolCallingResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -23,10 +25,14 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * Agent核心编排服务
+ * Agent核心编排服务 — 完整调用链路
  *
- * 完整调用链路:
- * 接收请求 → 意图识别 → 加载记忆+构建上下文 → 任务规划 → LLM调用 → 记忆落库 → 返回结果
+ * v0.2.0 新增：工具调用集成 (Tool Calling)
+ * 链路：接收请求 → 意图识别 → 加载记忆+上下文 → 任务规划
+ *       → [工具调用循环 → 执行工具 → 反馈结果 → LLM再推理]  ← 新增
+ *       → 记忆落库 → 返回结果
+ *
+ * 对标：OpenAI Function Calling / Claude Tool Use / Coze 工作流
  */
 @Slf4j
 @Service
@@ -39,6 +45,7 @@ public class AgentService {
     private final TaskPlanner taskPlanner;
     private final IntentService intentService;
     private final TokenStatisticsService tokenStatistics;
+    private final ToolCallingService toolCallingService;
 
     private static final String DEFAULT_SYSTEM_PROMPT = """
             你是一个智能助手，可以回答问题、提供建议、帮助用户完成任务。
@@ -46,10 +53,11 @@ public class AgentService {
             1. 准确、简洁、有帮助
             2. 如果不确定，请诚实告知
             3. 使用与用户相同的语言回复
+            4. 当需要获取最新信息、执行计算或调用外部服务时，优先使用工具，不要编造答案
             """;
 
     /**
-     * 处理对话请求 (同步)
+     * 处理对话请求 (同步) — v0.2 集成工具调用
      */
     public ChatResponse processChat(String sessionId, String userId,
                                      String message, String model) {
@@ -74,55 +82,102 @@ public class AgentService {
                     taskPlan.getComplexity(), taskPlan.getSubTasks().size());
         }
 
-        // 5. LLM调用
+        // 5. LLM 调用 — 工具调用模式 vs 普通对话模式
         BaseLlmClient client = llmClientFactory.getDefaultClient();
 
-        List<Map<String, String>> messages = contextResult.getMessages().stream()
-                .map(m -> Map.of("role", m.getRole(), "content", m.getContent()))
-                .collect(Collectors.toList());
+        // 判断是否启用工具调用
+        boolean useTools = shouldUseTools(intent);
+        String content;
+        long totalTokens = 0;
+        List<ChatResponse.ToolCallInfo> toolCallInfos = new ArrayList<>();
 
-        LlmParam param = LlmParam.builder()
-                .model(effectiveModel)
-                .systemPrompt(DEFAULT_SYSTEM_PROMPT)
-                .messages(messages)
-                .temperature(0.7)
-                .maxTokens(4096)
-                .build();
+        if (useTools && toolCallingService.hasAvailableTools()) {
+            // ─── 工具调用模式 ───────────────────────────────────
+            log.info("Agent entering tool-calling mode: intent={}, availableTools={}",
+                    intent.getIntentType(), toolCallingService.hasAvailableTools());
 
-        // Retry logic
-        LlmResponse llmResponse = callLlmWithRetry(client, param, 0);
+            // 将上下文中已有消息转为对话历史
+            List<Map<String, String>> chatHistory = contextResult.getMessages().stream()
+                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
+                    .collect(Collectors.toList());
+
+            // 执行工具调用编排
+            ToolCallingResult toolResult = toolCallingService.executeWithTools(
+                    client, DEFAULT_SYSTEM_PROMPT, message, chatHistory);
+
+            content = toolResult.getFinalContent();
+            totalTokens = toolResult.getTotalTokens();
+
+            // 记录工具调用详情
+            if (toolResult.getToolCallRecords() != null) {
+                for (ToolCallingService.ToolCallRecord record : toolResult.getToolCallRecords()) {
+                    toolCallInfos.add(ChatResponse.ToolCallInfo.builder()
+                            .toolName(record.getToolName())
+                            .arguments(record.getArguments() != null
+                                    ? record.getArguments().toString() : "{}")
+                            .success(record.isSuccess())
+                            .durationMs(record.getDurationMs())
+                            .build());
+                    log.info("Tool call: {} (success={}, {}ms)",
+                            record.getToolName(), record.isSuccess(), record.getDurationMs());
+                }
+            }
+
+            if (!toolResult.isSuccess() && content == null) {
+                content = "抱歉，工具调用过程出现问题: " +
+                        (toolResult.getErrorMessage() != null ? toolResult.getErrorMessage() : "未知错误");
+            }
+
+        } else {
+            // ─── 普通对话模式 (无工具) ──────────────────────────
+            List<Map<String, String>> messages = contextResult.getMessages().stream()
+                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
+                    .collect(Collectors.toList());
+
+            LlmParam param = LlmParam.builder()
+                    .model(effectiveModel)
+                    .systemPrompt(DEFAULT_SYSTEM_PROMPT)
+                    .messages(messages)
+                    .temperature(0.7)
+                    .maxTokens(4096)
+                    .build();
+
+            LlmResponse llmResponse = callLlmWithRetry(client, param, 0);
+            content = llmResponse.isSuccess() ? llmResponse.getContent()
+                    : "抱歉，处理请求时出现错误: " + llmResponse.getErrorMessage();
+
+            if (llmResponse.getTokenUsage() != null) {
+                totalTokens = llmResponse.getTokenUsage().getTotalTokens();
+            }
+        }
 
         // 6. 记忆落库
         memoryManager.saveMessage(sessionId, "user", message);
-        if (llmResponse.isSuccess() && llmResponse.getContent() != null) {
-            memoryManager.saveMessage(sessionId, "assistant", llmResponse.getContent());
+        if (content != null) {
+            memoryManager.saveMessage(sessionId, "assistant", content);
         }
 
         // 7. 统计Token消耗
         long duration = Duration.between(startTime, Instant.now()).toMillis();
         String provider = client.getProviderName();
         String modelName = client.getModelName();
-        long totalTokens = llmResponse.getTokenUsage() != null ? llmResponse.getTokenUsage().getTotalTokens() : 0;
-        tokenStatistics.record(provider, modelName, totalTokens, llmResponse.isSuccess(), duration);
+        tokenStatistics.record(provider, modelName, totalTokens, content != null, duration);
 
-        log.info("Chat processed: session={}, intent={}, tokens={}, duration={}ms",
-                sessionId, intent.getIntentType(), totalTokens, duration);
+        log.info("Chat processed: session={}, intent={}, toolsUsed={}, tokens={}, duration={}ms",
+                sessionId, intent.getIntentType(), toolCallInfos.size(), totalTokens, duration);
 
-        ChatResponse.TokenUsageInfo tokenInfo = llmResponse.getTokenUsage() != null
-                ? ChatResponse.TokenUsageInfo.builder()
-                    .promptTokens(llmResponse.getTokenUsage().getPromptTokens())
-                    .completionTokens(llmResponse.getTokenUsage().getCompletionTokens())
-                    .totalTokens(llmResponse.getTokenUsage().getTotalTokens())
-                    .build()
-                : ChatResponse.TokenUsageInfo.builder().build();
+        ChatResponse.TokenUsageInfo tokenInfo = ChatResponse.TokenUsageInfo.builder()
+                .totalTokens(totalTokens)
+                .build();
 
         return ChatResponse.builder()
-                .sessionId(Long.parseLong(sessionId.replaceAll("[^0-9]", "0")))
-                .content(llmResponse.isSuccess() ? llmResponse.getContent() : "抱歉，处理请求时出现错误: " + llmResponse.getErrorMessage())
+                .sessionId(sessionId != null ? Long.parseLong(sessionId.replaceAll("[^0-9]", "0")) : 0L)
+                .content(content)
                 .intentType(intent.getIntentType().name())
                 .intentConfidence(intent.getConfidence())
                 .tokenUsage(tokenInfo)
                 .taskPlan(taskPlan)
+                .toolCalls(toolCallInfos.isEmpty() ? null : toolCallInfos)
                 .build();
     }
 
@@ -131,7 +186,7 @@ public class AgentService {
      */
     public Flux<String> processChatStream(String sessionId, String userId,
                                            String message, String model) {
-        // 简化流式处理：使用同步调用 + 模拟流式输出
+        // 流式输出当前使用同步调用 + 模拟流式
         ChatResponse response = processChat(sessionId, userId, message, model);
 
         if (response.getContent() == null) {
@@ -144,8 +199,20 @@ public class AgentService {
     }
 
     /**
+     * 判断是否启用工具调用模式
+     * TOOL_CALL 和 RAG_SEARCH 意图优先使用工具
+     */
+    private boolean shouldUseTools(IntentResult intent) {
+        if (intent == null || intent.getIntentType() == null) return true;
+        return switch (intent.getIntentType()) {
+            case TOOL_CALL, RAG_SEARCH -> true;
+            case KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true; // 所有意图都可能受益于工具
+            default -> true;
+        };
+    }
+
+    /**
      * LLM调用带重试机制
-     * 最多重试3次，指数退避延迟
      */
     private LlmResponse callLlmWithRetry(BaseLlmClient client, LlmParam param, int attempt) {
         int maxRetries = 3;
@@ -156,7 +223,6 @@ public class AgentService {
             if (response.isSuccess()) {
                 return response;
             }
-            // 模型返回了错误，判断是否可重试
             if (attempt < maxRetries && isRetryable(response)) {
                 long delay = baseDelayMs * (long) Math.pow(2, attempt);
                 log.warn("LLM call failed, retrying in {}ms (attempt {}/{})", delay, attempt + 1, maxRetries);
@@ -185,9 +251,6 @@ public class AgentService {
         }
     }
 
-    /**
-     * 判断LLM错误是否可重试
-     */
     private boolean isRetryable(LlmResponse response) {
         String error = response.getErrorMessage();
         if (error == null) return false;
@@ -197,9 +260,6 @@ public class AgentService {
                 || lower.contains("429") || lower.contains("temporary");
     }
 
-    /**
-     * 加载会话历史
-     */
     private List<ContextManager.ContextMessage> loadHistory(String sessionId) {
         List<com.myagent.core.memory.MemoryEntry> entries = memoryManager.loadMemories(
                 sessionId, 100000, "default");
@@ -215,7 +275,7 @@ public class AgentService {
     }
 
     /**
-     * 获取Agent运行状态
+     * 获取Agent运行状态 (含工具信息)
      */
     public Map<String, Object> getAgentStatus() {
         Map<String, Object> status = new LinkedHashMap<>();
@@ -226,10 +286,19 @@ public class AgentService {
         llmClientFactory.getAllClients().forEach((name, client) -> {
             Map<String, Object> info = new LinkedHashMap<>();
             info.put("model", client.getModelName());
-            info.put("healthy", client.healthCheck());
+            // 使用缓存状态，避免阻塞等待真实HTTP健康检查
+            info.put("healthy", client.getCachedHealthStatus());
+            // 触发后台异步健康检查（缓存未过期则跳过）
+            client.refreshHealthAsync();
             llmStatus.put(name, info);
         });
         status.put("llm_providers", llmStatus);
+
+        // 工具状态 (v0.2 新增)
+        Map<String, Object> toolStatus = new LinkedHashMap<>();
+        toolStatus.put("total_tools", toolCallingService.hasAvailableTools());
+        toolStatus.put("available_tools_summary", toolCallingService.getAvailableToolsSummary());
+        status.put("tools", toolStatus);
 
         return status;
     }

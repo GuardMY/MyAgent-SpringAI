@@ -47,6 +47,13 @@ public class LlmParam {
     /** 对话历史消息 */
     private List<Map<String, String>> messages;
 
+    /** 工具定义列表 (OpenAI function calling 格式) */
+    private List<Map<String, Object>> tools;
+
+    /** 工具选择策略: auto | none | required | {"type":"function","function":{"name":"xxx"}} */
+    @Builder.Default
+    private String toolChoice = "auto";
+
     /** 停止词 */
     private List<String> stop;
 

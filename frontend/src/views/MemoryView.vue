@@ -125,15 +125,18 @@ onMounted(() => loadMemory())
 
 .memory-header h2 {
   font-size: 22px;
-  color: #303133;
+  color: var(--text-primary);
   margin-bottom: 4px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
 }
 
 .subtitle {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 14px;
 }
 
+/* ---- Stats cards ---- */
 .stats-row {
   display: flex;
   gap: 16px;
@@ -143,28 +146,40 @@ onMounted(() => loadMemory())
 .stat-card {
   flex: 1;
   background: #fff;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 20px 24px;
   text-align: center;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-sm);
+  transition: all var(--transition-fast);
+  border: 1px solid transparent;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--primary-light);
 }
 
 .stat-value {
   font-size: 32px;
   font-weight: 700;
   color: var(--primary-color);
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
   font-size: 14px;
-  color: #909399;
+  color: var(--text-muted);
   margin-top: 4px;
+  font-weight: 500;
 }
 
+/* ---- Tabs & memory list ---- */
 .memory-tabs {
   background: #fff;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 16px;
+  box-shadow: var(--shadow-sm);
 }
 
 .memory-list {
@@ -175,9 +190,14 @@ onMounted(() => loadMemory())
 
 .memory-item {
   padding: 12px 16px;
-  background: #f5f7fa;
-  border-radius: 8px;
+  background: var(--bg-color);
+  border-radius: var(--radius-sm);
   border-left: 3px solid var(--primary-color);
+  transition: background var(--transition-fast);
+}
+
+.memory-item:hover {
+  background: #ebeef5;
 }
 
 .memory-item-header {
@@ -194,24 +214,50 @@ onMounted(() => loadMemory())
 
 .memory-tokens {
   font-size: 12px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
   margin-left: auto;
 }
 
 .memory-content {
   font-size: 14px;
-  color: #303133;
+  color: var(--text-primary);
   line-height: 1.6;
-  word-break: break-all;
+  word-break: break-word;
 }
 
 .memory-time {
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
   margin-top: 6px;
 }
 
 .empty-memory {
   padding: 40px;
+}
+
+/* ---- Responsive ---- */
+@media (max-width: 768px) {
+  .memory-view {
+    padding: 16px;
+  }
+
+  .memory-header {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .memory-header h2 {
+    font-size: 18px;
+  }
+
+  .stats-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .stat-card {
+    flex: 1 1 calc(50% - 4px);
+    min-width: calc(50% - 4px);
+  }
 }
 </style>

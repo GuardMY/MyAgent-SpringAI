@@ -62,7 +62,8 @@ const statusTag = computed(() => {
 .task-plan-card {
   max-width: 900px;
   margin: 12px auto;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
 }
 
 .plan-header {
@@ -70,12 +71,14 @@ const statusTag = computed(() => {
   justify-content: space-between;
   align-items: center;
   font-weight: 600;
+  color: var(--text-primary);
 }
 
 .plan-info {
   display: flex;
   gap: 24px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 
 .plan-row {
@@ -86,7 +89,8 @@ const statusTag = computed(() => {
 }
 
 .plan-row .label {
-  color: #909399;
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
 .subtasks {
@@ -100,6 +104,13 @@ const statusTag = computed(() => {
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  padding: 6px 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-color);
+  transition: background var(--transition-fast);
+}
+
+.subtask-item:hover {
+  background: #ebeef5;
 }
 </style>

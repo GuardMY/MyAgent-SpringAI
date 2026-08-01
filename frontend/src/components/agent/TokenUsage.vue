@@ -28,8 +28,8 @@ const props = defineProps<{
   display: flex;
   gap: 16px;
   padding: 8px 12px;
-  background: #f5f7fa;
-  border-radius: 6px;
+  background: var(--bg-color);
+  border-radius: var(--radius-sm);
   font-size: 12px;
 }
 
@@ -39,12 +39,13 @@ const props = defineProps<{
 }
 
 .token-label {
-  color: #909399;
+  color: var(--text-muted);
 }
 
 .token-value {
   font-weight: 600;
-  color: #606266;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .token-item.total {

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   getModels, getConfig, updateLlmConfig, getAgentStatus,
-  getIntents, updateIntent,
-  type LlmProvider, type IntentRecord,
+  getIntents, updateIntent, subscribeModelHealth,
+  type LlmProvider, type IntentRecord, type HealthUpdateEvent,
 } from '@/api/config'
 
 const activeProvider = ref('openai')
@@ -14,6 +14,9 @@ const fullConfig = ref<Record<string, any>>({})
 const intents = ref<IntentRecord[]>([])
 const editingIntent = ref<IntentRecord | null>(null)
 const editDialogVisible = ref(false)
+
+/** SSE EventSource 实例，组件卸载时关闭 */
+let healthEventSource: EventSource | null = null
 
 async function loadData() {
   try {
@@ -28,6 +31,22 @@ async function loadData() {
     agentStatus.value = (statusRes as any).data || {}
     intents.value = intentsRes.data || []
   } catch {}
+}
+
+/** SSE 推送回调：实时更新 provider 健康状态 */
+function handleHealthUpdate(event: HealthUpdateEvent) {
+  // 更新 providers 列表
+  const idx = providers.value.findIndex(p => p.provider === event.provider)
+  if (idx >= 0) {
+    providers.value[idx] = { ...providers.value[idx], model: event.model, healthy: event.healthy }
+  }
+  // 同步更新 agentStatus 中的 llm_providers
+  if (agentStatus.value.llm_providers?.[event.provider]) {
+    agentStatus.value.llm_providers[event.provider] = {
+      model: event.model,
+      healthy: event.healthy,
+    }
+  }
 }
 
 async function handleSwitchProvider() {
@@ -61,7 +80,19 @@ const intentLabels: Record<string, string> = {
   RAG_SEARCH: '文档检索',
 }
 
-onMounted(() => loadData())
+onMounted(() => {
+  loadData()
+  // 订阅 SSE 实时健康状态推送
+  healthEventSource = subscribeModelHealth(handleHealthUpdate)
+})
+
+onUnmounted(() => {
+  // 组件卸载时关闭 SSE 连接
+  if (healthEventSource) {
+    healthEventSource.close()
+    healthEventSource = null
+  }
+})
 </script>
 
 <template>
@@ -276,12 +307,14 @@ onMounted(() => loadData())
 
 .config-header h2 {
   font-size: 22px;
-  color: #303133;
+  color: var(--text-primary);
   margin-bottom: 4px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
 }
 
 .subtitle {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 14px;
 }
 
@@ -292,8 +325,19 @@ onMounted(() => loadData())
   max-width: 1000px;
 }
 
+/* ---- Responsive ---- */
+@media (max-width: 768px) {
+  .config-view {
+    padding: 16px;
+  }
+
+  .config-header h2 {
+    font-size: 18px;
+  }
+}
+
 .config-card {
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
 
 .card-title {
@@ -302,8 +346,14 @@ onMounted(() => loadData())
   gap: 8px;
   font-weight: 600;
   font-size: 15px;
+  color: var(--text-primary);
 }
 
+.card-title :deep(.el-icon) {
+  color: var(--primary-color);
+}
+
+/* ---- Agent status ---- */
 .status-grid {
   display: flex;
   flex-direction: column;
@@ -315,8 +365,13 @@ onMounted(() => loadData())
   align-items: center;
   gap: 10px;
   padding: 14px 16px;
-  background: #f5f7fa;
-  border-radius: 8px;
+  background: var(--bg-color);
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
+}
+
+.status-item:hover {
+  background: #ebeef5;
 }
 
 .status-indicator {
@@ -340,19 +395,22 @@ onMounted(() => loadData())
   font-weight: 500;
   font-size: 14px;
   min-width: 80px;
+  color: var(--text-primary);
 }
 
 .status-model {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-muted);
   flex: 1;
 }
 
+/* ---- Pattern code ---- */
 .pattern-code {
   font-size: 12px;
-  background: #f5f7fa;
+  background: var(--bg-color);
   padding: 2px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-family: 'Fira Code', 'Consolas', monospace;
+  color: var(--text-secondary);
 }
 </style>

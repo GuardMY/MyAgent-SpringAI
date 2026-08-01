@@ -1,0 +1,1 @@
+claude code输出尽可能使用中文

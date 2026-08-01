@@ -200,8 +200,10 @@ onMounted(() => {
   flex-direction: column;
   flex-shrink: 0;
   overflow: hidden;
+  user-select: none;
 }
 
+/* ---- Logo ---- */
 .logo {
   height: 56px;
   display: flex;
@@ -220,11 +222,13 @@ onMounted(() => {
 .logo-text {
   font-size: 18px;
   font-weight: 700;
-  color: #303133;
+  color: var(--text-primary);
+  letter-spacing: -0.3px;
 }
 
+/* ---- Nav menu ---- */
 .nav-menu {
-  padding: 12px 8px;
+  padding: 8px;
   flex-shrink: 0;
 }
 
@@ -233,30 +237,46 @@ onMounted(() => {
   align-items: center;
   gap: 10px;
   padding: 10px 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
-  color: #606266;
+  color: var(--text-secondary);
   font-size: 14px;
-  transition: all 0.2s;
+  transition: all var(--transition-fast);
   margin-bottom: 2px;
+  position: relative;
 }
 
 .nav-item:hover {
   background: #f0f2f5;
+  color: var(--text-primary);
 }
 
 .nav-item.active {
-  background: #ecf5ff;
+  background: var(--primary-light);
   color: var(--primary-color);
   font-weight: 500;
 }
 
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 20px;
+  background: var(--primary-color);
+  border-radius: 0 2px 2px 0;
+}
+
+/* ---- Session section ---- */
 .session-section {
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   border-top: 1px solid var(--border-color);
+  min-height: 0;
 }
 
 .section-header {
@@ -268,16 +288,17 @@ onMounted(() => {
 }
 
 .section-title {
-  font-size: 12px;
-  color: #909399;
+  font-size: 11px;
+  color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 1px;
+  font-weight: 600;
 }
 
 .session-list {
   flex: 1;
   overflow-y: auto;
-  padding: 0 8px;
+  padding: 0 8px 8px;
 }
 
 .session-item {
@@ -285,21 +306,24 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   padding: 8px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 13px;
-  color: #606266;
-  transition: background 0.2s;
+  color: var(--text-secondary);
+  transition: all var(--transition-fast);
   margin-bottom: 2px;
+  position: relative;
 }
 
 .session-item:hover {
   background: #f5f7fa;
+  color: var(--text-primary);
 }
 
 .session-item.active {
-  background: #ecf5ff;
+  background: var(--primary-light);
   color: var(--primary-color);
+  font-weight: 500;
 }
 
 .session-name {
@@ -312,12 +336,13 @@ onMounted(() => {
 .rename-input {
   flex: 1;
   border: 1px solid var(--primary-color);
-  border-radius: 4px;
-  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
   font-size: 13px;
   outline: none;
   font-family: inherit;
   background: #fff;
+  box-shadow: 0 0 0 2px rgba(64, 158, 255, 0.15);
 }
 
 .session-actions {
@@ -326,15 +351,16 @@ onMounted(() => {
   gap: 2px;
 }
 
-.action-btn {
-  opacity: 0;
-  transition: opacity 0.2s;
-  padding: 2px;
-}
-
+.action-btn,
 .delete-btn {
   opacity: 0;
-  transition: opacity 0.2s;
+  transition: opacity var(--transition-fast);
+  padding: 2px;
+  color: var(--text-muted);
+}
+
+.delete-btn:hover {
+  color: #f56c6c;
 }
 
 .session-item:hover .delete-btn,
@@ -344,19 +370,24 @@ onMounted(() => {
 
 .empty-sessions {
   text-align: center;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
   font-size: 13px;
-  padding: 20px;
+  padding: 24px 12px;
+  line-height: 1.6;
 }
 
+/* ---- Footer ---- */
 .sidebar-footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border-color);
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 
 .version {
-  font-size: 12px;
-  color: #c0c4cc;
+  font-size: 11px;
+  color: var(--text-placeholder);
 }
 </style>

@@ -163,29 +163,53 @@ public class IntentService {
     }
 
     /**
-     * 提取工具调用参数
+     * 提取工具调用参数 — v0.2 更新为实际工具名称
      */
     private void extractToolParams(String userInput, Map<String, String> params) {
-        if (userInput.contains("计算")) {
-            params.put("tool", "calculator");
-            // 尝试提取数学表达式
+        if (userInput.contains("计算") || userInput.contains("算") || userInput.contains("等于")) {
+            params.put("tool", "code_executor");  // 用代码执行做精确计算
             String expr = userInput.replaceAll(".*?计算[:：]?\\s*", "");
             if (!expr.equals(userInput)) {
                 params.put("expression", expr.trim());
             }
         }
-        if (userInput.contains("搜索")) {
-            params.put("tool", "search");
+        if (userInput.contains("搜索") || userInput.contains("查一下") || userInput.contains("查查")
+                || userInput.contains("百度") || userInput.contains("谷歌")) {
+            params.put("tool", "web_search");
             String query = userInput.replaceAll(".*?搜索[:：]?\\s*", "");
             if (!query.equals(userInput)) {
                 params.put("query", query.trim());
             }
         }
         if (userInput.contains("翻译")) {
-            params.put("tool", "translate");
+            params.put("tool", "http_request");  // 翻译可通过API实现
         }
         if (userInput.contains("天气")) {
-            params.put("tool", "weather");
+            params.put("tool", "web_search");  // 天气用搜索获取最新数据
+        }
+        if (userInput.contains("知识库") || userInput.contains("文档") || userInput.contains("检索")) {
+            params.put("tool", "kb_search");
+        }
+        if (userInput.contains("发邮件") || userInput.contains("发送邮件")) {
+            params.put("tool", "send_email");
+        }
+        if (userInput.contains("发消息") || userInput.contains("通知") || userInput.contains("推送")) {
+            params.put("tool", "im_message");
+        }
+        if (userInput.contains("生成图片") || userInput.contains("画图") || userInput.contains("画一张")) {
+            params.put("tool", "image_gen");
+        }
+        if (userInput.contains("读文件") || userInput.contains("读取文件") || userInput.contains("查看文件")) {
+            params.put("tool", "file_reader");
+        }
+        if (userInput.contains("查数据库") || userInput.contains("SQL") || userInput.contains("查询表")) {
+            params.put("tool", "sql_query");
+        }
+        if (userInput.contains("代码") || userInput.contains("执行") || userInput.contains("运行")) {
+            params.put("tool", "code_executor");
+        }
+        if (userInput.contains("API") || userInput.contains("接口") || userInput.contains("HTTP")) {
+            params.put("tool", "http_request");
         }
     }
 

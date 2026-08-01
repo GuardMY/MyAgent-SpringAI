@@ -35,6 +35,9 @@ public class ChatResponse {
     /** 任务计划 (如有) */
     private Object taskPlan;
 
+    /** 工具调用记录 (v0.2 新增) */
+    private java.util.List<ToolCallInfo> toolCalls;
+
     @Data
     @Builder
     @NoArgsConstructor
@@ -43,5 +46,23 @@ public class ChatResponse {
         private long promptTokens;
         private long completionTokens;
         private long totalTokens;
+    }
+
+    /**
+     * 工具调用信息 (v0.2 新增)
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ToolCallInfo {
+        /** 工具名称 */
+        private String toolName;
+        /** 调用参数 */
+        private String arguments;
+        /** 是否成功 */
+        private boolean success;
+        /** 耗时(ms) */
+        private long durationMs;
     }
 }

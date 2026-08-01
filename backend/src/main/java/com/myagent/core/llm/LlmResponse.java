@@ -1,5 +1,7 @@
 package com.myagent.core.llm;
 
+import java.util.List;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -14,7 +16,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class LlmResponse {
 
-    /** AI回复内容 */
+    /** AI回复内容 (纯文本时) */
     private String content;
 
     /** 模型名称 */
@@ -32,6 +34,30 @@ public class LlmResponse {
 
     /** 错误信息 */
     private String errorMessage;
+
+    /** 工具调用列表 (finishReason=tool_calls 时) */
+    private List<ToolCall> toolCalls;
+
+    /**
+     * LLM 返回的工具调用
+     */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ToolCall {
+        /** 工具调用ID (用于关联结果) */
+        private String id;
+        /** 工具名称 */
+        private String name;
+        /** 参数 JSON 字符串 */
+        private String arguments;
+    }
+
+    /** 是否有工具调用 */
+    public boolean hasToolCalls() {
+        return toolCalls != null && !toolCalls.isEmpty();
+    }
 
     @Data
     @Builder

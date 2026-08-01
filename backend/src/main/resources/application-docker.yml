@@ -30,6 +30,12 @@ spring:
           max-tokens: 4096
 
 myagent:
+  # Auth
+  auth:
+    jwt:
+      secret: ${JWT_SECRET:myagent-docker-jwt-secret-change-in-production}
+      access-token-expiration: 3600000
+      refresh-token-expiration: 604800000
   llm:
     default-provider: ${LLM_DEFAULT_PROVIDER:openai}
     providers:
@@ -44,6 +50,27 @@ myagent:
       ollama:
         base-url: ${OLLAMA_BASE_URL:http://ollama:11434}
         model: ${OLLAMA_MODEL:qwen2.5:7b}
+
+  # ─── Tool System (Docker 环境) ──────────────────────────────
+  tool:
+    web-search:
+      enabled: true
+      provider: ${WEB_SEARCH_PROVIDER:brave}
+      api-key: ${WEB_SEARCH_API_KEY:}
+    code-executor:
+      mode: docker          # Docker 环境使用 Docker 沙箱
+      docker-image: python:3.12-slim
+    image-gen:
+      api-key: ${IMAGE_GEN_API_KEY:}
+    mcp:
+      enabled: ${MCP_ENABLED:false}
+
+  # Mail (需要配置外部 SMTP 服务)
+  mail:
+    host: ${MAIL_HOST:}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
 
 logging:
   level:

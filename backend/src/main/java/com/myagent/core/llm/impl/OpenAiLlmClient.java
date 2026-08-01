@@ -147,19 +147,52 @@ public class OpenAiLlmClient extends BaseLlmClient {
         body.put("max_tokens", param.getMaxTokens());
         body.put("stream", stream);
 
-        List<Map<String, String>> messages = new ArrayList<>();
+        List<Map<String, Object>> messages = new ArrayList<>();
 
         // System prompt
         if (param.getSystemPrompt() != null && !param.getSystemPrompt().isBlank()) {
-            messages.add(Map.of("role", "system", "content", param.getSystemPrompt()));
+            Map<String, Object> sysMsg = new HashMap<>();
+            sysMsg.put("role", "system");
+            sysMsg.put("content", param.getSystemPrompt());
+            messages.add(sysMsg);
         }
 
-        // History messages
+        // History messages — support both String and Object values (for tool calls)
         if (param.getMessages() != null) {
-            messages.addAll((List<Map<String, String>>) (List<?>) param.getMessages());
+            for (Map<String, String> msg : param.getMessages()) {
+                Map<String, Object> msgObj = new HashMap<>();
+                msgObj.put("role", msg.get("role"));
+
+                // Handle tool messages with tool_call_id
+                if ("tool".equals(msg.get("role")) && msg.containsKey("tool_call_id")) {
+                    msgObj.put("tool_call_id", msg.get("tool_call_id"));
+                    msgObj.put("content", msg.get("content"));
+                }
+                // Handle assistant messages with tool_calls
+                else if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
+                    msgObj.put("content", msg.getOrDefault("content", null));
+                    // tool_calls are stored as JSON string, parse it
+                    try {
+                        Object toolCallsParsed = objectMapper.readValue(msg.get("tool_calls"), List.class);
+                        msgObj.put("tool_calls", toolCallsParsed);
+                    } catch (Exception e) {
+                        msgObj.put("content", msg.get("content"));
+                    }
+                } else {
+                    msgObj.put("content", msg.get("content"));
+                }
+                messages.add(msgObj);
+            }
         }
 
         body.put("messages", messages);
+
+        // Tools (function calling) — OpenAI/Anthropic 标准格式
+        if (param.getTools() != null && !param.getTools().isEmpty()) {
+            body.put("tools", param.getTools());
+            // tool_choice: "auto" lets the model decide whether to call a tool
+            body.put("tool_choice", param.getToolChoice() != null ? param.getToolChoice() : "auto");
+        }
 
         // Stop tokens
         if (param.getStop() != null && !param.getStop().isEmpty()) {
@@ -178,7 +211,25 @@ public class OpenAiLlmClient extends BaseLlmClient {
             if (choices != null && !choices.isEmpty()) {
                 Map<String, Object> choice = choices.get(0);
                 Map<String, Object> message = (Map<String, Object>) choice.get("message");
-                String content = message != null ? (String) message.get("content") : "";
+                String content = message != null ? (String) message.get("content") : null;
+                String finishReason = (String) choice.get("finish_reason");
+
+                // Parse tool_calls from the message
+                List<LlmResponse.ToolCall> toolCalls = null;
+                if (message != null && message.containsKey("tool_calls")) {
+                    List<Map<String, Object>> rawToolCalls = (List<Map<String, Object>>) message.get("tool_calls");
+                    if (rawToolCalls != null) {
+                        toolCalls = new ArrayList<>();
+                        for (Map<String, Object> tc : rawToolCalls) {
+                            Map<String, Object> function = (Map<String, Object>) tc.get("function");
+                            toolCalls.add(LlmResponse.ToolCall.builder()
+                                    .id((String) tc.get("id"))
+                                    .name(function != null ? (String) function.get("name") : "")
+                                    .arguments(function != null ? (String) function.get("arguments") : "{}")
+                                    .build());
+                        }
+                    }
+                }
 
                 Map<String, Object> usage = (Map<String, Object>) response.get("usage");
                 LlmResponse.TokenUsage tokenUsage = LlmResponse.TokenUsage.builder()
@@ -190,9 +241,10 @@ public class OpenAiLlmClient extends BaseLlmClient {
                 return LlmResponse.builder()
                         .content(content)
                         .model((String) response.get("model"))
-                        .finishReason((String) choice.get("finish_reason"))
+                        .finishReason(finishReason)
                         .tokenUsage(tokenUsage)
                         .success(true)
+                        .toolCalls(toolCalls)
                         .build();
             }
 

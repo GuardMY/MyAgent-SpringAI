@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Delete } from '@element-plus/icons-vue'
 import {
   getTools, getToolStats, registerTool, unregisterTool,
   type ToolDefinition, type ToolStats,
@@ -108,7 +109,7 @@ onMounted(() => loadData())
         <h2>工具管理</h2>
         <p class="subtitle">管理 Agent 可调用的工具插件 (函数 / API / MCP 工具)</p>
       </div>
-      <el-button type="primary" :icon="'Plus'" @click="registerVisible = true">
+      <el-button type="primary" :icon="Plus" @click="registerVisible = true">
         注册工具
       </el-button>
     </div>
@@ -176,7 +177,7 @@ onMounted(() => loadData())
                 text
                 type="danger"
                 size="small"
-                :icon="'Delete'"
+                :icon="Delete"
                 @click.stop="handleUnregister(tool.name)"
               />
             </div>
@@ -285,15 +286,18 @@ onMounted(() => loadData())
 
 .tools-header h2 {
   font-size: 22px;
-  color: #303133;
+  color: var(--text-primary);
   margin-bottom: 4px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
 }
 
 .subtitle {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 14px;
 }
 
+/* ---- Stats cards ---- */
 .stats-row {
   display: flex;
   gap: 16px;
@@ -303,24 +307,35 @@ onMounted(() => loadData())
 .stat-card {
   flex: 1;
   background: #fff;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 18px 24px;
   text-align: center;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-sm);
+  transition: all var(--transition-fast);
+  border: 1px solid transparent;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+  border-color: var(--primary-light);
 }
 
 .stat-value {
   font-size: 28px;
   font-weight: 700;
   color: var(--primary-color);
+  font-variant-numeric: tabular-nums;
 }
 
 .stat-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--text-muted);
   margin-top: 2px;
+  font-weight: 500;
 }
 
+/* ---- Tools grid ---- */
 .tools-content {
   min-height: 200px;
 }
@@ -337,18 +352,18 @@ onMounted(() => loadData())
 
 .tool-card {
   background: #fff;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   padding: 16px 20px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
-  transition: all 0.2s;
+  transition: all var(--transition-fast);
   border: 1px solid transparent;
 }
 
 .tool-card:hover {
   border-color: var(--primary-color);
   box-shadow: 0 2px 12px rgba(64, 158, 255, 0.15);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
 }
 
 .tool-card-header {
@@ -361,8 +376,8 @@ onMounted(() => loadData())
 .tool-icon {
   width: 40px;
   height: 40px;
-  border-radius: 10px;
-  background: #ecf5ff;
+  border-radius: var(--radius-md);
+  background: var(--primary-light);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -379,14 +394,14 @@ onMounted(() => loadData())
   display: block;
   font-weight: 600;
   font-size: 15px;
-  color: #303133;
+  color: var(--text-primary);
   margin-bottom: 2px;
 }
 
 .tool-description {
   display: block;
   font-size: 13px;
-  color: #909399;
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -412,17 +427,49 @@ onMounted(() => loadData())
 
 .timeout-badge {
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--text-placeholder);
 }
 
+/* ---- Schema viewer ---- */
 .schema-view {
   background: #1e1e1e;
   color: #d4d4d4;
   padding: 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-size: 13px;
   overflow-x: auto;
   white-space: pre-wrap;
   font-family: 'Fira Code', 'Consolas', monospace;
+  line-height: 1.6;
+}
+
+/* ---- Responsive ---- */
+@media (max-width: 768px) {
+  .tools-view {
+    padding: 16px;
+  }
+
+  .tools-header {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .tools-header h2 {
+    font-size: 18px;
+  }
+
+  .stats-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .stat-card {
+    flex: 1 1 calc(50% - 4px);
+    min-width: calc(50% - 4px);
+  }
+
+  .tools-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
