@@ -73,7 +73,8 @@ public class AgentService {
         List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
-        String effectiveModel = model != null ? model : llmClientFactory.getDefaultClient().getModelName();
+        BaseLlmClient client = resolveClient(model);
+        String effectiveModel = resolveModel(model, client);
         ContextManager.ContextResult contextResult = contextManager.buildContext(
                 DEFAULT_SYSTEM_PROMPT, sessionId, userId, history, message, effectiveModel);
 
@@ -86,8 +87,6 @@ public class AgentService {
         }
 
         // 5. LLM 调用 — 工具调用模式 vs 普通对话模式
-        BaseLlmClient client = llmClientFactory.getDefaultClient();
-
         // 判断是否启用工具调用
         boolean useTools = shouldUseTools(intent);
         String content;
@@ -106,7 +105,7 @@ public class AgentService {
 
             // 执行工具调用编排
             ToolCallingResult toolResult = toolCallingService.executeWithTools(
-                    client, DEFAULT_SYSTEM_PROMPT, message, chatHistory);
+                    client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, chatHistory);
 
             content = toolResult.getFinalContent();
             totalTokens = toolResult.getTotalTokens();
@@ -201,7 +200,8 @@ public class AgentService {
         List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
-        String effectiveModel = model != null ? model : llmClientFactory.getDefaultClient().getModelName();
+        BaseLlmClient client = resolveClient(model);
+        String effectiveModel = resolveModel(model, client);
         ContextManager.ContextResult contextResult = contextManager.buildContext(
                 DEFAULT_SYSTEM_PROMPT, sessionId, userId, history, message, effectiveModel);
 
@@ -214,8 +214,6 @@ public class AgentService {
 
         // 5. 判断是否需要工具调用
         boolean useTools = shouldUseTools(intent) && toolCallingService.hasAvailableTools();
-        BaseLlmClient client = llmClientFactory.getDefaultClient();
-
         log.info("Stream mode: intent={}, useTools={}, model={}",
                 intent.getIntentType(), useTools, effectiveModel);
 
@@ -288,6 +286,37 @@ public class AgentService {
             case KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true; // 所有意图都可能受益于工具
             default -> true;
         };
+    }
+
+    /** Resolve a selector sent by the UI as either a provider id or model id. */
+    private BaseLlmClient resolveClient(String requestedModel) {
+        BaseLlmClient defaultClient = llmClientFactory.getDefaultClient();
+        if (requestedModel == null || requestedModel.isBlank()) {
+            return defaultClient;
+        }
+        if (requestedModel.equalsIgnoreCase(defaultClient.getProviderName())) {
+            return defaultClient;
+        }
+
+        Map<String, BaseLlmClient> clients = llmClientFactory.getAllClients();
+        if (clients == null || clients.isEmpty()) {
+            return defaultClient;
+        }
+        return clients.entrySet().stream()
+                .filter(entry -> entry.getKey().equalsIgnoreCase(requestedModel)
+                        || entry.getValue().getProviderName().equalsIgnoreCase(requestedModel))
+                .map(Map.Entry::getValue)
+                .findFirst()
+                .orElse(defaultClient);
+    }
+
+    /** Replace a provider selector with the model configured for that provider. */
+    private String resolveModel(String requestedModel, BaseLlmClient client) {
+        if (requestedModel == null || requestedModel.isBlank()
+                || requestedModel.equalsIgnoreCase(client.getProviderName())) {
+            return client.getModelName();
+        }
+        return requestedModel;
     }
 
     /**

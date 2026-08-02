@@ -204,6 +204,7 @@ export function useChat() {
         taskPlan?: any
         completeContent?: string
         isError?: boolean
+        error?: string
       }>({ intentType: '' })
 
       await streamMessage(
@@ -237,6 +238,7 @@ export function useChat() {
             completeContent: response.content,
             // 标记是否为错误事件
             isError: response.type === 'error',
+            error: response.error,
           }
         },
         userAbortController.signal
@@ -244,7 +246,9 @@ export function useChat() {
 
       // 保存流式渲染内容作为第三级兜底（在清除前）
       if (completeMeta.value.isError) {
-        const streamError = new Error('Stream request failed') as Error & {
+        const streamError = new Error(
+          completeMeta.value.error || 'Stream request failed'
+        ) as Error & {
           partialContent?: string
           sessionId?: number | null
         }
@@ -334,7 +338,11 @@ export function useChat() {
         return
       }
 
-      const errorText = isAbort ? '请求超时，请重试' : '响应加载失败，请重新发送'
+      const errorText = isAbort
+        ? '请求超时，请重试'
+        : (error?.message && error.message !== 'Stream request failed'
+          ? error.message
+          : '响应加载失败，请重新发送')
 
       if (retryCount.value < MAX_RETRY) {
         // 自动重试

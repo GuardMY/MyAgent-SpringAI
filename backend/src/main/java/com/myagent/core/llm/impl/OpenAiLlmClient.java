@@ -8,15 +8,20 @@ import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -30,11 +35,18 @@ public class OpenAiLlmClient extends BaseLlmClient {
     private final LlmConfig.ProviderConfig config;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
+    private final URI completionsUri;
 
     public OpenAiLlmClient(LlmConfig.ProviderConfig config, RestClient.Builder restClientBuilder) {
         this.config = config;
         this.objectMapper = new ObjectMapper();
-        String baseUrl = config != null ? config.getBaseUrl() : "https://api.openai.com";
+        String configuredBaseUrl = config != null ? config.getBaseUrl() : "https://api.openai.com";
+        String baseUrl = normalizeBaseUrl(configuredBaseUrl);
+        this.completionsUri = URI.create(baseUrl.endsWith("/chat/completions")
+                ? baseUrl
+                : baseUrl + (baseUrl.endsWith("/v1")
+                ? "/chat/completions"
+                : "/v1/chat/completions"));
         String apiKey = config != null ? config.getApiKey() : "";
         this.restClient = restClientBuilder
                 .baseUrl(baseUrl)
@@ -47,12 +59,11 @@ public class OpenAiLlmClient extends BaseLlmClient {
     public LlmResponse chatSync(LlmParam param) {
         try {
             Map<String, Object> requestBody = buildRequestBody(param, false);
-            String response = restClient.post()
-                    .uri("/v1/chat/completions")
+            String responseBody = restClient.post()
+                    .uri(completionsUri)
                     .body(requestBody)
-                    .retrieve()
-                    .body(String.class);
-            return parseResponse(response);
+                    .exchange((request, response) -> requireSuccessfulResponse(response));
+            return parseResponse(responseBody);
         } catch (Exception e) {
             log.error("OpenAI sync chat error", e);
             return LlmResponse.error(e.getMessage());
@@ -69,10 +80,15 @@ public class OpenAiLlmClient extends BaseLlmClient {
                         ((List<?>) requestBody.get("messages")).size());
 
                 restClient.post()
-                        .uri("/v1/chat/completions")
+                        .uri(completionsUri)
                         .body(requestBody)
                         .accept(MediaType.TEXT_EVENT_STREAM)
                         .exchange((clientRequest, clientResponse) -> {
+                            if (clientResponse.getStatusCode().isError()) {
+                                String errorBody = readResponseBody(clientResponse);
+                                throw new IllegalStateException(formatHttpError(
+                                        clientResponse.getStatusCode().value(), errorBody));
+                            }
                             try (BufferedReader reader = new BufferedReader(
                                     new InputStreamReader(clientResponse.getBody(), StandardCharsets.UTF_8))) {
                                 String line;
@@ -142,10 +158,9 @@ public class OpenAiLlmClient extends BaseLlmClient {
             body.put("max_tokens", 1);
 
             restClient.post()
-                    .uri("/v1/chat/completions")
+                    .uri(completionsUri)
                     .body(body)
-                    .retrieve()
-                    .body(String.class);
+                    .exchange((request, response) -> requireSuccessfulResponse(response));
             return true;
         } catch (Exception e) {
             log.warn("OpenAI health check failed: {}", e.getMessage());
@@ -172,8 +187,13 @@ public class OpenAiLlmClient extends BaseLlmClient {
     private Map<String, Object> buildRequestBody(LlmParam param, boolean stream) {
         Map<String, Object> body = new HashMap<>();
         body.put("model", param.getModel() != null ? param.getModel() : getModelName());
-        body.put("temperature", param.getTemperature());
-        body.put("top_p", param.getTopP());
+        String model = (String) body.get("model");
+        // DeepSeek reasoning models reject the sampling controls accepted by
+        // chat models. Omitting them lets the provider apply its own defaults.
+        if (!isReasoningModel(model)) {
+            body.put("temperature", param.getTemperature());
+            body.put("top_p", param.getTopP());
+        }
         body.put("max_tokens", param.getMaxTokens());
         body.put("stream", stream);
 
@@ -230,6 +250,49 @@ public class OpenAiLlmClient extends BaseLlmClient {
         }
 
         return body;
+    }
+
+    private static String normalizeBaseUrl(String configuredBaseUrl) {
+        if (configuredBaseUrl == null || configuredBaseUrl.isBlank()) {
+            return "https://api.openai.com";
+        }
+        String baseUrl = configuredBaseUrl.trim();
+        while (baseUrl.endsWith("/")) {
+            baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
+        }
+        return baseUrl;
+    }
+
+    private static boolean isReasoningModel(String model) {
+        if (model == null) {
+            return false;
+        }
+        String normalized = model.toLowerCase(Locale.ROOT);
+        return normalized.contains("reasoner") || normalized.contains("deepseek-r1");
+    }
+
+    private String requireSuccessfulResponse(ClientHttpResponse response) throws IOException {
+        String body = readResponseBody(response);
+        if (response.getStatusCode().isError()) {
+            throw new IllegalStateException(formatHttpError(response.getStatusCode().value(), body));
+        }
+        return body;
+    }
+
+    private String readResponseBody(ClientHttpResponse response) throws IOException {
+        if (response.getBody() == null) {
+            return "";
+        }
+        return StreamUtils.copyToString(response.getBody(), StandardCharsets.UTF_8);
+    }
+
+    private String formatHttpError(int status, String body) {
+        String detail = body == null ? "" : body.trim();
+        if (detail.length() > 4000) {
+            detail = detail.substring(0, 4000) + "...";
+        }
+        return "LLM API returned HTTP " + status
+                + (detail.isEmpty() ? "" : ": " + detail);
     }
 
     @SuppressWarnings("unchecked")

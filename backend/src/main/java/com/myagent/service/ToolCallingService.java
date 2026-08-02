@@ -90,6 +90,16 @@ public class ToolCallingService {
             String systemPrompt,
             String userMessage,
             List<Map<String, String>> history) {
+        return executeWithTools(client, client.getModelName(), systemPrompt, userMessage, history);
+    }
+
+    /** Execute tool calls with an optional model override (for model selectors from the UI). */
+    public ToolCallingResult executeWithTools(
+            BaseLlmClient client,
+            String model,
+            String systemPrompt,
+            String userMessage,
+            List<Map<String, String>> history) {
 
         long start = System.currentTimeMillis();
         List<ToolCallRecord> records = new ArrayList<>();
@@ -127,7 +137,7 @@ public class ToolCallingService {
         // ─── 工具调用循环 (对标 OpenAI/Claude 的实现) ──────────────
         for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
             LlmParam param = LlmParam.builder()
-                    .model(client.getModelName())
+                    .model(model != null && !model.isBlank() ? model : client.getModelName())
                     .systemPrompt(systemPrompt)
                     .messages(new ArrayList<>(conversation))
                     .tools(toolDefinitions)
