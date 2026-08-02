@@ -116,6 +116,13 @@
             <version>33.2.1-jre</version>
         </dependency>
 
+        <!-- Jedis — Redis Stack RediSearch 向量检索 -->
+        <dependency>
+            <groupId>redis.clients</groupId>
+            <artifactId>jedis</artifactId>
+            <version>5.1.3</version>
+        </dependency>
+
         <!-- Spring Boot Mail (SendEmailTool) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

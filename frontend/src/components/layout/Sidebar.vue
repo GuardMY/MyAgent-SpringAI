@@ -3,7 +3,7 @@ import { ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useChatStore } from '@/stores/chat'
 import { getSessions, createSession, deleteSession, renameSession, type ChatSession } from '@/api/chat'
-import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny, Switch } from '@element-plus/icons-vue'
+import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny, Switch, Collection } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 
 const router = useRouter()
@@ -19,6 +19,7 @@ const menuItems = [
   { path: '/config', title: '配置管理', icon: Setting },
   { path: '/memory', title: '记忆管理', icon: Coin },
   { path: '/tools', title: '工具管理', icon: Switch },
+  { path: '/knowledge', title: '知识库', icon: Collection },
 ]
 
 function isActive(path: string) {

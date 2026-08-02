@@ -12,7 +12,10 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 /**
- * RAG检索增强控制器 — 预留扩展
+ * RAG 检索增强控制器
+ *
+ * 提供语义检索和文档索引的 REST API。
+ * 知识库管理相关 API 请参见 KnowledgeBaseController。
  */
 @Slf4j
 @RestController
@@ -25,26 +28,45 @@ public class RagController {
     private final TextChunker textChunker;
 
     /**
-     * 检索相关文档
+     * 语义检索 (支持 kbId 过滤)
      */
     @PostMapping("/search")
     public ApiResponse<Map<String, Object>> search(@RequestBody Map<String, Object> body) {
         String query = (String) body.get("query");
         int topK = body.containsKey("topK") ? ((Number) body.get("topK")).intValue() : 5;
+        Long kbId = body.containsKey("kbId") ? ((Number) body.get("kbId")).longValue() : null;
+        String keyword = (String) body.get("keyword");
 
-        var results = ragService.search(query, topK);
-        String formattedContext = ragService.formatResults(results);
+        List<?> results;
+        if (keyword != null && !keyword.isBlank()) {
+            // 混合检索
+            results = ragService.hybridSearch(kbId, query, keyword, topK);
+        } else if (kbId != null) {
+            // 知识库范围检索
+            results = ragService.searchByKb(kbId, query, topK);
+        } else {
+            // 全局检索
+            results = ragService.search(query, topK);
+        }
+
+        String formattedContext = ragService.formatResults(
+                results.stream()
+                        .map(r -> (com.myagent.plugin.rag.VectorStore.SearchResult) r)
+                        .collect(Collectors.toList()));
 
         return ApiResponse.success(Map.of(
                 "query", query,
                 "topK", topK,
+                "kbId", kbId != null ? kbId : "",
+                "keyword", keyword != null ? keyword : "",
                 "results", results,
+                "resultCount", results.size(),
                 "formattedContext", formattedContext
         ));
     }
 
     /**
-     * 索引文档
+     * 索引文档 (不关联知识库，直接传入内容)
      */
     @PostMapping("/index")
     public ApiResponse<Map<String, Object>> indexDocument(@RequestBody Map<String, Object> body) {
@@ -81,6 +103,7 @@ public class RagController {
                         "id", c.id(),
                         "content", c.content(),
                         "index", c.index(),
+                        "offset", Map.of("start", c.startOffset(), "end", c.endOffset()),
                         "estimatedTokens", c.estimatedTokens()
                 )).collect(Collectors.toList())
         ));

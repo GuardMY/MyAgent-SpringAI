@@ -84,6 +84,58 @@ CREATE TABLE IF NOT EXISTS task_execution_log (
     INDEX idx_create_time (create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='任务执行日志表';
 
+-- 知识库表
+CREATE TABLE IF NOT EXISTS knowledge_base (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL COMMENT '知识库名称',
+    description TEXT DEFAULT NULL COMMENT '描述',
+    embedding_model VARCHAR(100) DEFAULT 'text-embedding-3-small' COMMENT '嵌入模型',
+    chunk_size INT DEFAULT 500 COMMENT '默认分块大小',
+    chunk_overlap INT DEFAULT 50 COMMENT '默认分块重叠',
+    doc_count INT DEFAULT 0 COMMENT '文档数量',
+    chunk_count INT DEFAULT 0 COMMENT '分块总数',
+    deleted TINYINT DEFAULT 0 COMMENT '逻辑删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_name (name),
+    INDEX idx_deleted (deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识库表';
+
+-- 知识文档表
+CREATE TABLE IF NOT EXISTS knowledge_document (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    kb_id BIGINT NOT NULL COMMENT '知识库ID',
+    title VARCHAR(500) NOT NULL COMMENT '文档标题',
+    file_name VARCHAR(500) DEFAULT NULL COMMENT '原始文件名',
+    file_type VARCHAR(50) DEFAULT 'text' COMMENT '文档类型: text/markdown/pdf/docx',
+    content LONGTEXT DEFAULT NULL COMMENT '原始内容',
+    source_type VARCHAR(50) DEFAULT 'manual' COMMENT '来源: manual/upload/import',
+    status VARCHAR(20) DEFAULT 'pending' COMMENT '状态: pending/processing/completed/failed',
+    chunk_count INT DEFAULT 0 COMMENT '分块数量',
+    error_msg TEXT DEFAULT NULL COMMENT '错误信息',
+    deleted TINYINT DEFAULT 0 COMMENT '逻辑删除',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_kb_id (kb_id),
+    INDEX idx_status (status),
+    INDEX idx_deleted (deleted)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识文档表';
+
+-- 文档分块表 (存储分块元数据，向量存储在Redis Stack)
+CREATE TABLE IF NOT EXISTS knowledge_chunk (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    doc_id BIGINT NOT NULL COMMENT '文档ID',
+    kb_id BIGINT NOT NULL COMMENT '知识库ID',
+    chunk_index INT NOT NULL COMMENT '分块序号',
+    content TEXT NOT NULL COMMENT '分块内容',
+    vector_id VARCHAR(255) NOT NULL COMMENT 'Redis向量记录ID',
+    token_count INT DEFAULT 0 COMMENT 'Token估算数',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    INDEX idx_doc_id (doc_id),
+    INDEX idx_kb_id (kb_id),
+    INDEX idx_vector_id (vector_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='文档分块表';
+
 -- 插入默认意图配置
 INSERT IGNORE INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES
 ('CHAT', '闲聊问答', '日常对话、闲聊', '["你好","嗨","在吗","怎么样","聊天","hello","hi"]', 10, 1, 0),

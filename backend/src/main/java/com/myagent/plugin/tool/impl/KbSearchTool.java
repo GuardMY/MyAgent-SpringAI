@@ -44,7 +44,7 @@ public class KbSearchTool implements ToolExecutor {
         try {
             List<VectorStore.SearchResult> results;
             if ("hybrid".equals(mode)) {
-                results = ragService.hybridSearch(query, keyword, topK);
+                results = ragService.hybridSearch(null, query, keyword, topK);
             } else {
                 results = ragService.search(query, topK);
             }

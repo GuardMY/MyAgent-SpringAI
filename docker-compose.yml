@@ -46,12 +46,13 @@ services:
     networks:
       - myagent-net
 
-  # ==================== Redis 7.2 ====================
+  # ==================== Redis Stack 7.2 (支持向量检索) ====================
   redis:
-    image: redis:7.2-alpine
+    image: redis/redis-stack-server:7.2.0-v13
     container_name: myagent-redis
     restart: unless-stopped
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    environment:
+      REDIS_ARGS: "--appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru"
     volumes:
       - redis_data:/data
     healthcheck:

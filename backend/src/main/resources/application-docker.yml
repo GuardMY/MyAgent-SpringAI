@@ -51,6 +51,24 @@ myagent:
         base-url: ${OLLAMA_BASE_URL:http://ollama:11434}
         model: ${OLLAMA_MODEL:qwen2.5:7b}
 
+  # RAG
+  rag:
+    embedding:
+      provider: ${RAG_EMBEDDING_PROVIDER:openai}
+      model: ${RAG_EMBEDDING_MODEL:text-embedding-3-small}
+      dimension: 1536
+    chunk:
+      default-size: 500
+      default-overlap: 50
+      max-size: 4096
+    retrieval:
+      default-top-k: 5
+      max-top-k: 20
+      similarity-threshold: 0.7
+    redis:
+      index-name: idx:rag_chunks
+      key-prefix: "rag:chunk:"
+
   # ─── Tool System (Docker 环境) ──────────────────────────────
   tool:
     web-search:
