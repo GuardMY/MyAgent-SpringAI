@@ -57,7 +57,9 @@ const hasReasoningContent = computed(() => {
 
 // 是否处于等待响应阶段（loading 但还没开始流式输出）
 const isWaitingResponse = computed(() => {
-  return chatStore.loading && !chatStore.isStreaming
+  return chatStore.loading
+    && !chatStore.streamingContent
+    && !reasoningContent.value
 })
 </script>
 

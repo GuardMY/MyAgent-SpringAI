@@ -22,13 +22,10 @@ export interface ChatResponse {
   intentConfidence?: number
   tokenUsage?: TokenUsage
   taskPlan?: any
-  /** SSE 完成事件标记 */
   type?: 'complete' | 'error'
-  /** SSE 错误信息 */
   error?: string
 }
 
-/** SSE 完成事件（后端流式结束后推送） */
 export interface StreamCompleteEvent {
   type: 'complete' | 'error'
   sessionId: number
@@ -63,21 +60,18 @@ export interface ChatMessage {
   createTime: string
 }
 
-/** 流式请求超时时间（毫秒） */
 const STREAM_TIMEOUT = 120_000
 
-// 发送同步对话
 export function sendMessage(data: ChatRequest): Promise<{ code: number; data: ChatResponse }> {
   return api.post('/chat/send', data)
 }
 
 /**
- * 发送流式对话 (SSE)
- * @param data 请求参数
- * @param onChunk 接收每个文本片段
- * @param onComplete 流式完成回调（携带完整元数据）
- * @param signal 可选的 AbortSignal，用于取消请求；不传则内部自动创建
- * @returns 内部创建的 AbortController（如果外部未传 signal），用于中断生成
+ * Send a chat message over Server-Sent Events.
+ *
+ * The backend emits one SSE event for each text chunk and a final JSON event.
+ * Parsing event boundaries (rather than individual newline characters) keeps
+ * embedded newlines in model output and allows the UI to update per chunk.
  */
 export async function streamMessage(
   data: ChatRequest,
@@ -87,10 +81,34 @@ export async function streamMessage(
 ): Promise<AbortController> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), STREAM_TIMEOUT)
+  const abortHandler = () => controller.abort()
 
-  // 如果外部传入了 signal，联动取消
   if (signal) {
-    signal.addEventListener('abort', () => controller.abort())
+    if (signal.aborted) controller.abort()
+    signal.addEventListener('abort', abortHandler, { once: true })
+  }
+
+  const handleEvent = (rawEvent: string) => {
+    const dataLines = rawEvent
+      .split(/\r?\n/)
+      .filter(line => line.startsWith('data:'))
+      .map(line => line.startsWith('data: ') ? line.substring(6) : line.substring(5))
+
+    if (dataLines.length === 0) return
+    const dataText = dataLines.join('\n')
+    if (!dataText || dataText === '[DONE]') return
+
+    try {
+      const json = JSON.parse(dataText) as Partial<StreamCompleteEvent> & { content?: unknown }
+      if (json.type === 'complete' || json.type === 'error') {
+        onComplete?.(json as StreamCompleteEvent)
+      } else if (typeof json.content === 'string') {
+        onChunk(json.content)
+      }
+    } catch {
+      // Text chunks are not JSON; forward them immediately.
+      onChunk(dataText)
+    }
   }
 
   try {
@@ -98,6 +116,7 @@ export async function streamMessage(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
       },
       body: JSON.stringify(data),
       signal: controller.signal,
@@ -121,88 +140,47 @@ export async function streamMessage(
         if (done) break
 
         buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
+        while (true) {
+          const separator = buffer.match(/\r?\n\r?\n/)
+          if (!separator || separator.index === undefined) break
 
-        for (const line of lines) {
-          // Spring WebFlux SSE 格式为 "data:<value>"（冒号后无空格）
-          // SSE 规范允许冒号后有可选空格，兼容两种格式
-          if (line.startsWith('data:')) {
-            const dataStr = line.substring(5).trim()
-            if (!dataStr) continue
-
-            // 尝试解析 JSON（完成事件或错误事件）
-            try {
-              const json = JSON.parse(dataStr)
-              if (json.type === 'complete') {
-                if (onComplete) {
-                  onComplete(json as StreamCompleteEvent)
-                }
-              } else if (json.type === 'error') {
-                if (onComplete) {
-                  onComplete(json as StreamCompleteEvent)
-                }
-              } else if (json.content) {
-                // 其他带 content 字段的 JSON 视为内容块
-                onChunk(json.content)
-              }
-            } catch {
-              // 纯文本 chunk（token 级增量）
-              onChunk(dataStr)
-            }
-          }
+          const end = separator.index
+          handleEvent(buffer.slice(0, end))
+          buffer = buffer.slice(end + separator[0].length)
         }
       }
 
-      // 处理最后剩余的 buffer（兼容有无空格两种 SSE 格式）
-      if (buffer.startsWith('data:')) {
-        const dataStr = buffer.substring(5).trim()
-        if (dataStr) {
-          try {
-            const json = JSON.parse(dataStr)
-            if (json.type === 'complete' || json.type === 'error') {
-              if (onComplete) {
-                onComplete(json as StreamCompleteEvent)
-              }
-            } else if (json.content) {
-              onChunk(json.content)
-            }
-          } catch {
-            onChunk(dataStr)
-          }
-        }
-      }
+      // Flush the decoder and support servers that close without a final
+      // blank line.
+      buffer += decoder.decode()
+      if (buffer) handleEvent(buffer)
     } finally {
       reader.releaseLock()
     }
   } finally {
     clearTimeout(timeoutId)
+    signal?.removeEventListener('abort', abortHandler)
   }
 
   return controller
 }
 
-// 获取会话列表
 export function getSessions(userId = 'default'): Promise<{ code: number; data: ChatSession[] }> {
   return api.get('/chat/sessions', { params: { userId } })
 }
 
-// 创建新会话
 export function createSession(userId = 'default', model?: string) {
   return api.post('/chat/sessions', { userId, model })
 }
 
-// 获取会话消息
 export function getSessionMessages(sessionId: number, limit = 50) {
   return api.get(`/chat/sessions/${sessionId}/messages`, { params: { limit } })
 }
 
-// 删除会话
 export function deleteSession(sessionId: number) {
   return api.delete(`/chat/sessions/${sessionId}`)
 }
 
-// 重命名会话
 export function renameSession(sessionId: number, sessionName: string) {
   return api.put(`/chat/sessions/${sessionId}`, { sessionName })
 }

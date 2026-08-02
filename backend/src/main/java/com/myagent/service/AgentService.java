@@ -13,11 +13,13 @@ import com.myagent.core.planner.TaskPlan;
 import com.myagent.core.planner.TaskPlanner;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ChatResponse;
+import com.myagent.dao.entity.ChatMessage;
 import com.myagent.service.ToolCallingService.ToolCallingResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +48,7 @@ public class AgentService {
     private final IntentService intentService;
     private final TokenStatisticsService tokenStatistics;
     private final ToolCallingService toolCallingService;
+    private final ChatService chatService;
 
     private static final String DEFAULT_SYSTEM_PROMPT = """
             你是一个智能助手，可以回答问题、提供建议、帮助用户完成任务。
@@ -67,7 +70,7 @@ public class AgentService {
         IntentResult intent = intentService.recognize(message, null);
 
         // 2. 加载记忆
-        List<ContextManager.ContextMessage> history = loadHistory(sessionId);
+        List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
         String effectiveModel = model != null ? model : llmClientFactory.getDefaultClient().getModelName();
@@ -195,7 +198,7 @@ public class AgentService {
         IntentResult intent = intentService.recognize(message, null);
 
         // 2. 加载记忆
-        List<ContextManager.ContextMessage> history = loadHistory(sessionId);
+        List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
         String effectiveModel = model != null ? model : llmClientFactory.getDefaultClient().getModelName();
@@ -237,7 +240,11 @@ public class AgentService {
 
             // 累积完整响应，流式结束后写入记忆
             StringBuilder streamContent = new StringBuilder();
+            // The provider clients use blocking RestClient + BufferedReader
+            // internally.  Keep that work off the servlet/reactive request
+            // thread so each emitted token can be flushed as it arrives.
             contentFlux = client.chatStream(param)
+                    .subscribeOn(Schedulers.boundedElastic())
                     .doOnNext(streamContent::append)
                     .doOnComplete(() -> {
                         String full = streamContent.toString();
@@ -275,7 +282,7 @@ public class AgentService {
      * TOOL_CALL 和 RAG_SEARCH 意图优先使用工具
      */
     private boolean shouldUseTools(IntentResult intent) {
-        if (intent == null || intent.getIntentType() == null) return true;
+        if (intent == null || !intent.isNeedTool()) return false;
         return switch (intent.getIntentType()) {
             case TOOL_CALL, RAG_SEARCH -> true;
             case KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true; // 所有意图都可能受益于工具
@@ -332,14 +339,55 @@ public class AgentService {
                 || lower.contains("429") || lower.contains("temporary");
     }
 
-    private List<ContextManager.ContextMessage> loadHistory(String sessionId) {
+    private List<ContextManager.ContextMessage> loadHistory(String sessionId, String currentMessage) {
         List<com.myagent.core.memory.MemoryEntry> entries = memoryManager.loadMemories(
                 sessionId, 100000, "default");
 
-        return entries.stream()
-                .map(e -> ContextManager.ContextMessage.builder()
-                        .role(e.getRole())
-                        .content(e.getContent())
+        if (!entries.isEmpty()) {
+            return entries.stream()
+                    // MemoryManager ranks entries by weight for retrieval.  A
+                    // chat transcript must be sent to the model chronologically.
+                    .sorted(Comparator.comparing(
+                            com.myagent.core.memory.MemoryEntry::getCreateTime,
+                            Comparator.nullsLast(Comparator.naturalOrder())))
+                    .map(e -> ContextManager.ContextMessage.builder()
+                            .role(e.getRole())
+                            .content(e.getContent())
+                            .priority(50)
+                            .source("history")
+                            .build())
+                    .collect(Collectors.toList());
+        }
+
+        // Memory is intentionally ephemeral (JVM/Redis TTL).  Restore the
+        // durable conversation after a restart so later turns still have
+        // context.  ChatController persists the current user message before
+        // invoking the agent, therefore remove only the newest matching user
+        // row from this fallback before ContextManager adds currentMessage.
+        Long numericSessionId;
+        try {
+            numericSessionId = Long.valueOf(sessionId);
+        } catch (Exception ignored) {
+            return List.of();
+        }
+
+        List<ChatMessage> persisted = new ArrayList<>(
+                chatService.getSessionMessages(numericSessionId, 100000));
+        if (persisted.isEmpty()) {
+            return List.of();
+        }
+
+        int lastIndex = persisted.size() - 1;
+        ChatMessage latest = persisted.get(lastIndex);
+        if ("user".equals(latest.getRole())
+                && Objects.equals(latest.getContent(), currentMessage)) {
+            persisted.remove(lastIndex);
+        }
+
+        return persisted.stream()
+                .map(m -> ContextManager.ContextMessage.builder()
+                        .role(m.getRole())
+                        .content(m.getContent())
                         .priority(50)
                         .source("history")
                         .build())

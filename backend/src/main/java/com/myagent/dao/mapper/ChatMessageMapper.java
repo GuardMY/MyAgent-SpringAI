@@ -14,6 +14,6 @@ public interface ChatMessageMapper extends BaseMapper<ChatMessage> {
     @Select("SELECT * FROM chat_message WHERE session_id = #{sessionId} ORDER BY create_time ASC")
     List<ChatMessage> findBySessionId(@Param("sessionId") Long sessionId);
 
-    @Select("SELECT * FROM chat_message WHERE session_id = #{sessionId} ORDER BY create_time DESC LIMIT #{limit}")
+    @Select("SELECT * FROM chat_message WHERE session_id = #{sessionId} ORDER BY create_time DESC, id DESC LIMIT #{limit}")
     List<ChatMessage> findRecentBySessionId(@Param("sessionId") Long sessionId, @Param("limit") int limit);
 }

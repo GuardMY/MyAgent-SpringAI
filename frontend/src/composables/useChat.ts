@@ -16,12 +16,19 @@ const MAX_RETRY = 2
 /** 推理/思考内容前缀标记 */
 const THINKING_PREFIX = '[思考] '
 
+// ChatPanel and ChatView each call useChat(). Keep transient reasoning output
+// shared so both components render the same active stream.
+const sharedReasoningContent = ref('')
+
+// Ignore stale history responses after a quick session switch.
+let messageLoadRequest = 0
+
 export function useChat() {
   const chatStore = useChatStore()
   const inputMessage = ref('')
   const streamingOutput = ref('')
   /** 流式推理内容（DeepSeek-R1 等模型的思考过程） */
-  const reasoningContent = ref('')
+  const reasoningContent = sharedReasoningContent
   /** 当前重试计数 */
   const retryCount = ref(0)
 
@@ -71,8 +78,9 @@ export function useChat() {
     if (!content || chatStore.loading) return
 
     // 添加用户消息到列表
+    const userMsgId = Date.now()
     chatStore.addMessage({
-      id: Date.now(),
+      id: userMsgId,
       sessionId: chatStore.currentSessionId || 0,
       role: 'user',
       content,
@@ -96,11 +104,6 @@ export function useChat() {
 
       const data = res.data as ChatResponse
 
-      // 更新sessionId
-      if (data.sessionId && !chatStore.currentSessionId) {
-        chatStore.setCurrentSession(data.sessionId)
-      }
-
       // 添加AI回复
       chatStore.addMessage(buildAssistantMessage(
         Date.now() + 1,
@@ -111,6 +114,15 @@ export function useChat() {
         data.intentConfidence,
         data.taskPlan
       ))
+
+      // Append first, then switch the session. ChatView deliberately ignores
+      // history reloads while loading, so this cannot overwrite the local turn.
+      if (data.sessionId && !chatStore.currentSessionId) {
+        const userMessage = chatStore.messages.find(message => message.id === userMsgId)
+        if (userMessage) userMessage.sessionId = data.sessionId
+        chatStore.setCurrentSession(data.sessionId)
+      }
+
     } catch (error: any) {
       const errMsgId = Date.now() + 1
       const sessionId = chatStore.currentSessionId || 0
@@ -136,9 +148,16 @@ export function useChat() {
   }
 
   /** 执行流式发送（支持重试） */
-  async function doSendStream(content: string) {
+  async function doSendStream(
+    content: string,
+    sessionIdOverride?: number | null,
+    retryRequest = false
+  ) {
     // 如果是首次发送（非重试），添加用户消息
-    const isRetry = retryCount.value > 0
+    const isRetry = retryRequest || retryCount.value > 0
+    const requestSessionId = sessionIdOverride !== undefined
+      ? sessionIdOverride
+      : chatStore.currentSessionId
     const userMsgId = Date.now()
 
     if (!isRetry) {
@@ -161,9 +180,12 @@ export function useChat() {
     reasoningContent.value = ''
 
     // AI 消息ID（重试时复用之前的ID）
-    const aiMsgId = isRetry
-      ? (chatStore.messages.find(m => m.role === 'assistant' && chatStore.getMessageError(m.id))?.id || Date.now() + 1)
-      : Date.now() + 1
+    const retryTarget = isRetry
+      ? chatStore.messages.find(message => (
+          message.role === 'assistant' && chatStore.getMessageError(message.id)
+        ))
+      : undefined
+    const aiMsgId = retryTarget?.id || Date.now() + 1
 
     // 清除之前的错误
     chatStore.clearMessageError(aiMsgId)
@@ -174,7 +196,7 @@ export function useChat() {
 
     try {
       let fullContent = ''
-      let sessionId = chatStore.currentSessionId
+      let sessionId = requestSessionId
       const completeMeta = ref<{
         intentType: string
         intentConfidence?: number
@@ -186,7 +208,7 @@ export function useChat() {
 
       await streamMessage(
         {
-          sessionId: chatStore.currentSessionId,
+          sessionId: requestSessionId,
           message: content,
           model: chatStore.selectedModel || undefined,
           stream: true,
@@ -205,7 +227,6 @@ export function useChat() {
         (response: StreamCompleteEvent) => {
           if (response.sessionId && !sessionId) {
             sessionId = response.sessionId
-            chatStore.setCurrentSession(sessionId)
           }
           completeMeta.value = {
             intentType: response.intentType || '',
@@ -222,6 +243,16 @@ export function useChat() {
       )
 
       // 保存流式渲染内容作为第三级兜底（在清除前）
+      if (completeMeta.value.isError) {
+        const streamError = new Error('Stream request failed') as Error & {
+          partialContent?: string
+          sessionId?: number | null
+        }
+        streamError.partialContent = completeMeta.value.completeContent || fullContent
+        streamError.sessionId = sessionId
+        throw streamError
+      }
+
       const streamedContent = chatStore.streamingContent
 
       // 流式完成后，替换为完整消息
@@ -235,7 +266,7 @@ export function useChat() {
         || '（AI 未返回有效内容）'
 
       // 如果是重试，替换之前的错误消息
-      if (isRetry) {
+      if (retryTarget) {
         chatStore.replaceMessage(aiMsgId, buildAssistantMessage(
           aiMsgId,
           sessionId || 0,
@@ -256,14 +287,27 @@ export function useChat() {
           completeMeta.value.taskPlan
         ))
       }
+
+      // Set the newly-created session only after the assistant is present.
+      // The ChatView watcher skips reloads while this request is still active.
+      if (sessionId && !chatStore.currentSessionId) {
+        const userMessage = chatStore.messages.find(message => message.id === userMsgId)
+          || chatStore.messages.slice().reverse().find(message => (
+            message.role === 'user'
+            && message.sessionId === 0
+            && message.content === content
+          ))
+        if (userMessage) userMessage.sessionId = sessionId
+        chatStore.setCurrentSession(sessionId)
+      }
       retryCount.value = 0
     } catch (error: any) {
       // 在清除之前先保存当前已接收的流式内容（用于用户中断场景）
-      const partialStreamContent = chatStore.streamingContent
+      const partialStreamContent = error?.partialContent || chatStore.streamingContent
       chatStore.setStreamingContent('')
       chatStore.setIsStreaming(false)
 
-      const sessionId = chatStore.currentSessionId || 0
+      const sessionId = error?.sessionId || chatStore.currentSessionId || requestSessionId || 0
       const isAbort = error?.name === 'AbortError'
 
       // 区分用户主动中断 vs 超时/网络错误
@@ -296,11 +340,11 @@ export function useChat() {
         // 自动重试
         retryCount.value++
         ElMessage.warning(`请求失败，正在自动重试 (${retryCount.value}/${MAX_RETRY})...`)
-        return doSendStream(content)
+        return doSendStream(content, sessionId || requestSessionId, true)
       }
 
       // 重试次数耗尽，显示错误消息
-      if (isRetry) {
+      if (retryTarget) {
         chatStore.replaceMessage(aiMsgId, buildErrorMessage(aiMsgId, sessionId, errorText))
       } else {
         chatStore.addMessage(buildErrorMessage(aiMsgId, sessionId, errorText))
@@ -338,7 +382,7 @@ export function useChat() {
 
     // 重新发送
     retryCount.value = 0
-    await doSendStream(userMsg.content)
+    await doSendStream(userMsg.content, chatStore.currentSessionId || userMsg.sessionId, true)
   }
 
   /** 中断当前流式生成 */
@@ -360,8 +404,20 @@ export function useChat() {
 
   // 加载历史消息
   async function loadMessages(sessionId: number) {
+    const requestId = ++messageLoadRequest
+
+    // A stream already owns the local message list. Reloading it here can
+    // race with completion and duplicate/lose the assistant message.
+    if (chatStore.loading && chatStore.currentSessionId === sessionId) return
+
     try {
       const res = await getSessionMessages(sessionId)
+      if (
+        requestId !== messageLoadRequest
+        || chatStore.currentSessionId !== sessionId
+        || chatStore.loading
+      ) return
+
       chatStore.setMessages((res.data || []) as any)
       // 清除所有历史错误
       chatStore.messageErrors = []

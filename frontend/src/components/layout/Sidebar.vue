@@ -35,6 +35,13 @@ async function loadSessions() {
     const res = await getSessions()
     sessions.value = res.data || []
     chatStore.setSessions(sessions.value)
+
+    // Restore the most recent conversation on startup so the chat view shows
+    // its history before the user sends the next message. Do not change the
+    // active session while a request is creating one in the background.
+    if (!chatStore.currentSessionId && !chatStore.loading && sessions.value.length > 0) {
+      chatStore.setCurrentSession(sessions.value[0].id)
+    }
   } catch {}
 }
 

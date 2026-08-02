@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -75,7 +76,13 @@ public class ChatService {
      * 获取会话消息列表
      */
     public List<ChatMessage> getSessionMessages(Long sessionId, int limit) {
-        return messageMapper.findRecentBySessionId(sessionId, limit > 0 ? limit : 50);
+        List<ChatMessage> messages = messageMapper.findRecentBySessionId(
+                sessionId, limit > 0 ? limit : 50);
+        // The mapper selects the newest rows first so LIMIT is applied before
+        // truncation.  Present the selected window in conversation order to API
+        // consumers (and use id as a deterministic tie-breaker in SQL).
+        Collections.reverse(messages);
+        return messages;
     }
 
     /**

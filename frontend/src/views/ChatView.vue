@@ -23,7 +23,9 @@ function handleRetry(messageId: number) {
 watch(
   () => chatStore.currentSessionId,
   async (newId) => {
-    if (newId) {
+    // A newly-created session is assigned while its first request is still
+    // streaming. The local turn is authoritative until that request finishes.
+    if (newId && !chatStore.loading) {
       await loadMessages(newId)
     }
   }
