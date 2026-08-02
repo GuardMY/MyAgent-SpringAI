@@ -1,6 +1,9 @@
 -- MyAgent 数据库初始化脚本
 -- 兼容 Docker MySQL init (docker-entrypoint-initdb.d) 和 Spring Boot SQL init
 
+-- 设置字符集确保中文等 UTF-8 内容正确写入，避免备注等字段出现乱码
+SET NAMES utf8mb4;
+
 -- 会话表
 CREATE TABLE IF NOT EXISTS chat_session (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -135,6 +138,27 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk (
     INDEX idx_kb_id (kb_id),
     INDEX idx_vector_id (vector_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='文档分块表';
+
+-- LLM 提供商配置表 (v0.1.3: 支持前端动态管理 LLM 配置)
+CREATE TABLE IF NOT EXISTS llm_provider_config (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    provider VARCHAR(50) NOT NULL COMMENT '提供商名称 (唯一标识)',
+    api_key VARCHAR(512) DEFAULT NULL COMMENT 'API Key',
+    base_url VARCHAR(500) NOT NULL COMMENT 'API Base URL',
+    model VARCHAR(100) NOT NULL COMMENT '模型名称',
+    enabled TINYINT DEFAULT 1 COMMENT '是否启用',
+    preset TINYINT DEFAULT 0 COMMENT '是否为预置配置 (预置不可删除)',
+    sort_order INT DEFAULT 0 COMMENT '排序顺序',
+    remark VARCHAR(255) DEFAULT NULL COMMENT '备注描述',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    UNIQUE INDEX idx_provider (provider),
+    INDEX idx_enabled (enabled)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='LLM提供商配置表';
+
+-- 插入默认 LLM 配置 (仅预置 DeepSeek)
+INSERT IGNORE INTO llm_provider_config (provider, api_key, base_url, model, enabled, preset, sort_order, remark) VALUES
+('deepseek', 'sk-your-deepseek-api-key', 'https://api.deepseek.com', 'deepseek-chat', 1, 1, 0, 'DeepSeek 默认配置');
 
 -- 插入默认意图配置
 INSERT IGNORE INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES

@@ -61,6 +61,9 @@ html, body, #app {
 
   p {
     margin: 0.5em 0;
+
+    &:first-child { margin-top: 0; }
+    &:last-child { margin-bottom: 0; }
   }
 
   code {
@@ -113,5 +116,39 @@ html, body, #app {
   th {
     background: #f5f7fa;
     font-weight: 600;
+  }
+}
+
+// 用户消息气泡内的 Markdown 适配（深色背景白色文字）
+.message-bubble.user .message-content {
+  color: #fff;
+
+  code {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
+
+  pre {
+    background: rgba(0, 0, 0, 0.3);
+    color: #d4d4d4;
+  }
+
+  blockquote {
+    border-left-color: rgba(255, 255, 255, 0.5);
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  a {
+    color: #fff;
+    text-decoration: underline;
+  }
+
+  table {
+    th, td {
+      border-color: rgba(255, 255, 255, 0.3);
+    }
+    th {
+      background: rgba(255, 255, 255, 0.15);
+    }
   }
 }

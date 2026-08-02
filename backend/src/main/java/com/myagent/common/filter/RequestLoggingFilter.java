@@ -40,7 +40,43 @@ public class RequestLoggingFilter implements Filter {
         HttpServletResponse httpResponse = (HttpServletResponse) response;
         Instant startTime = Instant.now();
 
-        // 包装请求/响应以便读取body
+        String uri = httpRequest.getRequestURI();
+
+        // SSE / 流式端点不能使用 ContentCachingResponseWrapper，
+        // 否则所有数据会被缓冲在内存中，直到请求结束才一次性写出，
+        // 导致前端流式输出无反应。
+        boolean isStreamingEndpoint = uri.contains("/chat/stream")
+                || uri.contains("/config/models/stream");
+
+        if (isStreamingEndpoint) {
+            // 流式端点：仅包装请求以记录日志，响应直接透传
+            ContentCachingRequestWrapper requestWrapper = new ContentCachingRequestWrapper(httpRequest);
+            try {
+                chain.doFilter(requestWrapper, response);
+            } finally {
+                long duration = Duration.between(startTime, Instant.now()).toMillis();
+                int status = httpResponse.getStatus();
+
+                String method = httpRequest.getMethod();
+                String queryString = httpRequest.getQueryString();
+                String path = queryString != null ? uri + "?" + queryString : uri;
+
+                String requestBody = getBodySummary(requestWrapper.getContentAsByteArray(),
+                        requestWrapper.getCharacterEncoding());
+
+                if (status >= 500) {
+                    log.error("API STREAM ERROR: {} {} -> {} ({}ms) body={}",
+                            method, path, status, duration, requestBody);
+                } else if (duration > SLOW_REQUEST_THRESHOLD_MS) {
+                    log.warn("API STREAM SLOW: {} {} -> {} ({}ms)", method, path, status, duration);
+                } else {
+                    log.info("API STREAM: {} {} -> {} ({}ms)", method, path, status, duration);
+                }
+            }
+            return;
+        }
+
+        // 普通端点：包装请求/响应以便读取body
         ContentCachingRequestWrapper requestWrapper = new ContentCachingRequestWrapper(httpRequest);
         ContentCachingResponseWrapper responseWrapper = new ContentCachingResponseWrapper(httpResponse);
 
@@ -51,7 +87,6 @@ public class RequestLoggingFilter implements Filter {
             int status = responseWrapper.getStatus();
 
             String method = httpRequest.getMethod();
-            String uri = httpRequest.getRequestURI();
             String queryString = httpRequest.getQueryString();
             String path = queryString != null ? uri + "?" + queryString : uri;
 

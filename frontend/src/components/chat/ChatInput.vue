@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { Promotion, VideoPlay, VideoPause } from '@element-plus/icons-vue'
+import { Promotion, VideoPlay, VideoPause, Close } from '@element-plus/icons-vue'
 import { getModels, subscribeModelHealth, type LlmProvider, type HealthUpdateEvent } from '@/api/config'
 import { useChatStore } from '@/stores/chat'
 
@@ -55,7 +55,21 @@ onMounted(async () => {
     if (providers.value.length > 0 && !chatStore.selectedModel) {
       chatStore.setSelectedModel(providers.value[0].provider)
     }
-  } catch {}
+  } catch {
+    console.warn('[ChatInput] 获取模型列表失败，将自动重试')
+    // 3 秒后重试一次
+    setTimeout(async () => {
+      try {
+        const res = await getModels()
+        providers.value = res.data || []
+        if (providers.value.length > 0 && !chatStore.selectedModel) {
+          chatStore.setSelectedModel(providers.value[0].provider)
+        }
+      } catch {
+        console.error('[ChatInput] 模型列表重试失败，请刷新页面')
+      }
+    }, 3000)
+  }
   // 订阅 SSE 实时健康状态推送
   healthEventSource = subscribeModelHealth(handleHealthUpdate)
 })
@@ -112,7 +126,18 @@ onUnmounted(() => {
       />
       <div class="input-actions">
         <span class="char-count">{{ input.length }}</span>
+        <!-- 流式输出中：显示中断按钮 -->
         <el-button
+          v-if="chatStore.isStreaming"
+          type="danger"
+          :icon="Close"
+          @click="chatStore.abortStream()"
+        >
+          中断生成
+        </el-button>
+        <!-- 非流式：显示发送按钮 -->
+        <el-button
+          v-else
           type="primary"
           :icon="Promotion"
           :disabled="!input.trim() || chatStore.loading"

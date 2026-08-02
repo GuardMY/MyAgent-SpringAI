@@ -1,61 +1,135 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ref, onMounted, onUnmounted, computed } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Plus, Edit, Delete, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import {
   getModels, getConfig, updateLlmConfig, getAgentStatus,
   getIntents, updateIntent, subscribeModelHealth,
-  type LlmProvider, type IntentRecord, type HealthUpdateEvent,
+  getProviders, addProvider, updateProvider, deleteProvider,
+  type LlmProvider, type LlmProviderConfig, type IntentRecord, type HealthUpdateEvent,
 } from '@/api/config'
 
-const activeProvider = ref('openai')
+const activeProvider = ref('deepseek')
 const providers = ref<LlmProvider[]>([])
+const providerConfigs = ref<LlmProviderConfig[]>([])
 const agentStatus = ref<Record<string, any>>({})
 const fullConfig = ref<Record<string, any>>({})
 const intents = ref<IntentRecord[]>([])
 const editingIntent = ref<IntentRecord | null>(null)
 const editDialogVisible = ref(false)
 
-/** SSE EventSource 实例，组件卸载时关闭 */
+// ── 提供商编辑对话框 ──
+const providerDialogVisible = ref(false)
+const providerDialogTitle = ref('添加 LLM 提供商')
+const editingProvider = ref<Partial<LlmProviderConfig>>({})
+const isEditingProvider = ref(false)
+
+/** SSE EventSource 实例 */
 let healthEventSource: EventSource | null = null
 
 async function loadData() {
   try {
-    const [modelsRes, configRes, statusRes, intentsRes] = await Promise.all([
+    const [modelsRes, configRes, statusRes, intentsRes, providerRes] = await Promise.all([
       getModels(),
       getConfig(),
       getAgentStatus(),
       getIntents(),
+      getProviders(),
     ])
     providers.value = modelsRes.data || []
     fullConfig.value = (configRes as any).data || {}
     agentStatus.value = (statusRes as any).data || {}
     intents.value = intentsRes.data || []
-  } catch {}
+    providerConfigs.value = (providerRes as any).data || []
+  } catch { /* 静默处理 */ }
 }
 
 /** SSE 推送回调：实时更新 provider 健康状态 */
 function handleHealthUpdate(event: HealthUpdateEvent) {
-  // 更新 providers 列表
   const idx = providers.value.findIndex(p => p.provider === event.provider)
   if (idx >= 0) {
     providers.value[idx] = { ...providers.value[idx], model: event.model, healthy: event.healthy }
-  }
-  // 同步更新 agentStatus 中的 llm_providers
-  if (agentStatus.value.llm_providers?.[event.provider]) {
-    agentStatus.value.llm_providers[event.provider] = {
-      model: event.model,
-      healthy: event.healthy,
-    }
   }
 }
 
 async function handleSwitchProvider() {
   try {
     await updateLlmConfig({ defaultProvider: activeProvider.value })
-    ElMessage.success('模型切换成功')
+    ElMessage.success('默认模型切换成功')
     await loadData()
-  } catch {}
+  } catch {
+    ElMessage.error('切换失败')
+  }
 }
+
+// ── 提供商 CRUD ──
+
+function handleAddProvider() {
+  isEditingProvider.value = false
+  providerDialogTitle.value = '添加 LLM 提供商'
+  editingProvider.value = {
+    provider: '',
+    apiKey: '',
+    baseUrl: '',
+    model: '',
+    enabled: true,
+    sortOrder: 99,
+    remark: '',
+  }
+  providerDialogVisible.value = true
+}
+
+function handleEditProvider(row: LlmProviderConfig) {
+  isEditingProvider.value = true
+  providerDialogTitle.value = `编辑 LLM 提供商: ${row.provider}`
+  editingProvider.value = { ...row }
+  providerDialogVisible.value = true
+}
+
+async function handleSaveProvider() {
+  const config = editingProvider.value
+  if (!config.provider || !config.provider.trim()) {
+    ElMessage.warning('请输入提供商名称')
+    return
+  }
+  if (!config.baseUrl || !config.baseUrl.trim()) {
+    ElMessage.warning('请输入 Base URL')
+    return
+  }
+  if (!config.model || !config.model.trim()) {
+    ElMessage.warning('请输入模型名称')
+    return
+  }
+
+  try {
+    if (isEditingProvider.value && config.id) {
+      await updateProvider(config.id, config)
+      ElMessage.success('提供商配置已更新')
+    } else {
+      await addProvider(config)
+      ElMessage.success('提供商已添加')
+    }
+    providerDialogVisible.value = false
+    await loadData()
+  } catch {
+    ElMessage.error('保存失败')
+  }
+}
+
+async function handleDeleteProvider(row: LlmProviderConfig) {
+  if (row.preset) {
+    ElMessage.warning('预置配置不可删除，请改为禁用')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(`确定删除提供商「${row.provider}」吗？`, '确认删除', { type: 'warning' })
+    await deleteProvider(row.id!)
+    ElMessage.success('提供商已删除')
+    await loadData()
+  } catch { /* 取消删除 */ }
+}
+
+// ── 意图编辑 ──
 
 function handleEditIntent(row: IntentRecord) {
   editingIntent.value = { ...row }
@@ -69,7 +143,7 @@ async function handleSaveIntent() {
     ElMessage.success('意图配置更新成功')
     editDialogVisible.value = false
     await loadData()
-  } catch {}
+  } catch { /* 静默处理 */ }
 }
 
 const intentLabels: Record<string, string> = {
@@ -80,14 +154,21 @@ const intentLabels: Record<string, string> = {
   RAG_SEARCH: '文档检索',
 }
 
+/** 计算提供商健康状态 (合并运行时健康 + DB 配置) */
+function providerHealthStatus(providerName: string): { healthy: boolean; model: string } {
+  const runtime = providers.value.find(p => p.provider === providerName)
+  return {
+    healthy: runtime?.healthy ?? false,
+    model: runtime?.model ?? '-',
+  }
+}
+
 onMounted(() => {
   loadData()
-  // 订阅 SSE 实时健康状态推送
   healthEventSource = subscribeModelHealth(handleHealthUpdate)
 })
 
 onUnmounted(() => {
-  // 组件卸载时关闭 SSE 连接
   if (healthEventSource) {
     healthEventSource.close()
     healthEventSource = null
@@ -103,83 +184,91 @@ onUnmounted(() => {
     </div>
 
     <div class="config-content">
-      <!-- Agent 状态卡片 -->
+      <!-- LLM 模型配置卡片 (合并 Agent 状态) -->
       <el-card class="config-card">
         <template #header>
           <div class="card-title">
-            <el-icon><Monitor /></el-icon>
-            <span>Agent 运行状态</span>
+            <el-icon><Cpu /></el-icon>
+            <span>LLM 模型配置</span>
             <el-tag type="success" size="small" style="margin-left: 8px">
               {{ agentStatus.status || 'unknown' }}
             </el-tag>
           </div>
         </template>
 
-        <div v-if="agentStatus.llm_providers" class="status-grid">
-          <div
-            v-for="(info, name) in agentStatus.llm_providers"
-            :key="name"
-            class="status-item"
-          >
-            <div class="status-indicator" :class="(info as any).healthy ? 'online' : 'offline'" />
-            <span class="status-label">{{ name }}</span>
-            <span class="status-model">{{ (info as any).model }}</span>
-            <el-tag
-              :type="(info as any).healthy ? 'success' : 'danger'"
-              size="small"
-            >
-              {{ (info as any).healthy ? '在线' : '离线' }}
-            </el-tag>
-          </div>
-        </div>
-      </el-card>
-
-      <!-- LLM 配置卡片 -->
-      <el-card class="config-card">
-        <template #header>
-          <div class="card-title">
-            <el-icon><Cpu /></el-icon>
-            <span>LLM 模型配置</span>
-          </div>
-        </template>
-
-        <el-form label-width="120px">
+        <!-- 默认提供商切换 -->
+        <el-form label-width="100px" style="margin-bottom: 16px">
           <el-form-item label="默认提供商">
-            <el-select v-model="activeProvider" style="width: 240px">
+            <el-select v-model="activeProvider" style="width: 260px" placeholder="选择默认 LLM 提供商">
               <el-option
-                v-for="p in providers"
-                :key="p.provider"
-                :label="`${p.provider} — ${p.model}`"
-                :value="p.provider"
+                v-for="pc in providerConfigs.filter(p => p.enabled)"
+                :key="pc.provider"
+                :label="`${pc.provider} — ${pc.model}`"
+                :value="pc.provider"
               >
-                <span>{{ p.provider }}</span>
+                <span>{{ pc.provider }}</span>
                 <el-tag
                   size="small"
-                  :type="p.healthy ? 'success' : 'danger'"
+                  :type="providerHealthStatus(pc.provider).healthy ? 'success' : 'danger'"
                   style="margin-left: 8px"
                 >
-                  {{ p.healthy ? '正常' : '异常' }}
+                  {{ providerHealthStatus(pc.provider).healthy ? '正常' : '异常' }}
                 </el-tag>
               </el-option>
             </el-select>
-            <el-button type="primary" style="margin-left: 12px" @click="handleSwitchProvider">
-              应用
-            </el-button>
+            <el-button type="primary" style="margin-left: 12px" @click="handleSwitchProvider">应用</el-button>
           </el-form-item>
         </el-form>
 
-        <!-- 模型列表 -->
-        <el-table :data="providers" style="margin-top: 16px" size="small">
-          <el-table-column prop="provider" label="提供商" />
-          <el-table-column prop="model" label="模型" />
-          <el-table-column label="状态" width="100">
+        <!-- 提供商表格 + 操作按钮 -->
+        <div style="margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;">
+          <span style="font-size: 14px; font-weight: 500; color: var(--text-secondary);">已配置的提供商</span>
+          <el-button type="primary" size="small" :icon="Plus" @click="handleAddProvider">添加提供商</el-button>
+        </div>
+
+        <el-table :data="providerConfigs" size="small">
+          <el-table-column prop="provider" label="提供商" width="120" />
+          <el-table-column prop="model" label="模型" min-width="140" />
+          <el-table-column prop="baseUrl" label="Base URL" min-width="200" show-overflow-tooltip />
+          <el-table-column label="运行状态" width="110" align="center">
             <template #default="{ row }">
-              <el-tag :type="row.healthy ? 'success' : 'danger'" size="small">
-                {{ row.healthy ? '在线' : '离线' }}
+              <div style="display: flex; align-items: center; gap: 6px; justify-content: center;">
+                <el-icon v-if="providerHealthStatus(row.provider).healthy" color="#67c23a" :size="16">
+                  <CircleCheck />
+                </el-icon>
+                <el-icon v-else color="#f56c6c" :size="16">
+                  <CircleClose />
+                </el-icon>
+                <span style="font-size: 12px;">
+                  {{ providerHealthStatus(row.provider).healthy ? '在线' : '离线' }}
+                </span>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="启用" width="70" align="center">
+            <template #default="{ row }">
+              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
+                {{ row.enabled ? '是' : '否' }}
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="140" align="center">
+            <template #default="{ row }">
+              <el-button text type="primary" size="small" :icon="Edit" @click="handleEditProvider(row)">
+                编辑
+              </el-button>
+              <el-button
+                text type="danger" size="small" :icon="Delete"
+                :disabled="row.preset"
+                @click="handleDeleteProvider(row)"
+              >
+                删除
+              </el-button>
+            </template>
+          </el-table-column>
         </el-table>
+
+        <el-empty v-if="providerConfigs.length === 0" description="暂无提供商配置，点击「添加提供商」开始" :image-size="60" />
       </el-card>
 
       <!-- 意图配置卡片 -->
@@ -215,9 +304,7 @@ onUnmounted(() => {
           </el-table-column>
           <el-table-column label="操作" width="100">
             <template #default="{ row }">
-              <el-button text type="primary" size="small" @click="handleEditIntent(row)">
-                编辑
-              </el-button>
+              <el-button text type="primary" size="small" @click="handleEditIntent(row)">编辑</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -256,6 +343,52 @@ onUnmounted(() => {
         </el-descriptions>
       </el-card>
     </div>
+
+    <!-- ── 提供商编辑对话框 ── -->
+    <el-dialog v-model="providerDialogVisible" :title="providerDialogTitle" width="520px">
+      <el-form v-if="editingProvider" label-width="110px">
+        <el-form-item label="提供商名称" required>
+          <el-input
+            v-model="editingProvider.provider"
+            placeholder="如: openai, deepseek, ollama 等"
+            :disabled="isEditingProvider"
+          />
+          <div v-if="isEditingProvider" style="font-size: 11px; color: var(--text-muted);">
+            提供商名称不可修改
+          </div>
+        </el-form-item>
+        <el-form-item label="API Key">
+          <el-input
+            v-model="editingProvider.apiKey"
+            placeholder="sk-xxxx"
+            type="password"
+            show-password
+          />
+          <div v-if="isEditingProvider && editingProvider.apiKey" style="font-size: 11px; color: var(--text-muted);">
+            留空则不修改已有的 API Key。已存储的 Key 返回时已脱敏。
+          </div>
+        </el-form-item>
+        <el-form-item label="Base URL" required>
+          <el-input v-model="editingProvider.baseUrl" placeholder="https://api.deepseek.com" />
+        </el-form-item>
+        <el-form-item label="模型名称" required>
+          <el-input v-model="editingProvider.model" placeholder="deepseek-chat" />
+        </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number v-model="editingProvider.sortOrder" :min="0" :max="999" style="width: 160px" />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch v-model="editingProvider.enabled" />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="editingProvider.remark" placeholder="可选备注" type="textarea" :rows="2" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="providerDialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="handleSaveProvider">保存</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 意图编辑对话框 -->
     <el-dialog v-model="editDialogVisible" title="编辑意图规则" width="500px">
@@ -330,7 +463,6 @@ onUnmounted(() => {
   .config-view {
     padding: 16px;
   }
-
   .config-header h2 {
     font-size: 18px;
   }
@@ -351,57 +483,6 @@ onUnmounted(() => {
 
 .card-title :deep(.el-icon) {
   color: var(--primary-color);
-}
-
-/* ---- Agent status ---- */
-.status-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.status-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
-  background: var(--bg-color);
-  border-radius: var(--radius-sm);
-  transition: background var(--transition-fast);
-}
-
-.status-item:hover {
-  background: #ebeef5;
-}
-
-.status-indicator {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.status-indicator.online {
-  background: #67c23a;
-  box-shadow: 0 0 6px rgba(103, 194, 58, 0.4);
-}
-
-.status-indicator.offline {
-  background: #f56c6c;
-  box-shadow: 0 0 6px rgba(245, 108, 108, 0.4);
-}
-
-.status-label {
-  font-weight: 500;
-  font-size: 14px;
-  min-width: 80px;
-  color: var(--text-primary);
-}
-
-.status-model {
-  font-size: 12px;
-  color: var(--text-muted);
-  flex: 1;
 }
 
 /* ---- Pattern code ---- */

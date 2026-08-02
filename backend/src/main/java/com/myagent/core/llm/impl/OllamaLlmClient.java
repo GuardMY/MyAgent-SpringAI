@@ -7,9 +7,13 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -55,27 +59,54 @@ public class OllamaLlmClient extends BaseLlmClient {
 
     @Override
     public Flux<String> chatStream(LlmParam param) {
-        LlmParam streamParam = LlmParam.builder()
-                .model(param.getModel())
-                .temperature(param.getTemperature())
-                .systemPrompt(param.getSystemPrompt())
-                .messages(param.getMessages())
-                .stream(true)
-                .build();
-
         return Flux.create(sink -> {
             try {
-                LlmResponse response = chatSync(param);
-                if (response.isSuccess() && response.getContent() != null) {
-                    String[] sentences = response.getContent().split("(?<=[。！？.!?\\n])");
-                    for (String sentence : sentences) {
-                        if (!sentence.isBlank()) {
-                            sink.next(sentence);
-                        }
-                    }
-                }
-                sink.complete();
+                Map<String, Object> requestBody = buildRequestBody(param, true);
+                log.info("Ollama stream request: model={}", requestBody.get("model"));
+
+                restClient.post()
+                        .uri("/api/chat")
+                        .body(requestBody)
+                        .accept(MediaType.APPLICATION_NDJSON)
+                        .exchange((clientRequest, clientResponse) -> {
+                            try (BufferedReader reader = new BufferedReader(
+                                    new InputStreamReader(clientResponse.getBody(), StandardCharsets.UTF_8))) {
+                                String line;
+                                while ((line = reader.readLine()) != null) {
+                                    if (line.isBlank()) continue;
+                                    try {
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> chunk = objectMapper.readValue(line, Map.class);
+                                        // Ollama 流式：每行一个完整 JSON，message.content 是增量文本
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> message =
+                                                (Map<String, Object>) chunk.get("message");
+                                        if (message != null) {
+                                            String content = (String) message.get("content");
+                                            if (content != null && !content.isEmpty()) {
+                                                sink.next(content);
+                                            }
+                                        }
+                                        // done=true 表示流式结束
+                                        Boolean done = (Boolean) chunk.get("done");
+                                        if (Boolean.TRUE.equals(done)) {
+                                            log.debug("Ollama stream finished (done=true)");
+                                            break;
+                                        }
+                                    } catch (Exception e) {
+                                        log.debug("Skip unparseable Ollama chunk: {}",
+                                                line.length() > 80 ? line.substring(0, 80) + "..." : line);
+                                    }
+                                }
+                            } catch (Exception e) {
+                                log.error("Error reading Ollama stream", e);
+                                sink.error(e);
+                            }
+                            sink.complete();
+                            return null;
+                        });
             } catch (Exception e) {
+                log.error("Ollama stream chat error", e);
                 sink.error(e);
             }
         });

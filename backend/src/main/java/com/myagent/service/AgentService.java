@@ -182,20 +182,92 @@ public class AgentService {
     }
 
     /**
-     * 处理对话请求 (流式)
+     * 处理对话请求 (流式) — v0.2 真流式重构
+     *
+     * 简单对话 -> 直接 LLM token 级流式输出
+     * 需要工具调用 -> 退回同步编排 + 按句拆分模拟流式
+     *
+     * @return StreamContext 包含内容流与元数据
      */
-    public Flux<String> processChatStream(String sessionId, String userId,
+    public StreamContext processChatStream(String sessionId, String userId,
                                            String message, String model) {
-        // 流式输出当前使用同步调用 + 模拟流式
-        ChatResponse response = processChat(sessionId, userId, message, model);
+        // 1. 意图识别 (快速，无 LLM 调用)
+        IntentResult intent = intentService.recognize(message, null);
 
-        if (response.getContent() == null) {
-            return Flux.just("抱歉，处理请求时出现错误。");
+        // 2. 加载记忆
+        List<ContextManager.ContextMessage> history = loadHistory(sessionId);
+
+        // 3. 构建上下文
+        String effectiveModel = model != null ? model : llmClientFactory.getDefaultClient().getModelName();
+        ContextManager.ContextResult contextResult = contextManager.buildContext(
+                DEFAULT_SYSTEM_PROMPT, sessionId, userId, history, message, effectiveModel);
+
+        // 4. 任务规划 (如果需要)
+        TaskPlan taskPlan = null;
+        if (intent.isNeedPlan()) {
+            taskPlan = taskPlanner.createPlan(message, null, intent);
+            log.info("Stream mode: task plan created, complexity={}", taskPlan.getComplexity());
         }
 
-        // 按句子拆分模拟流式输出
-        String[] parts = response.getContent().split("(?<=[。！？.!?\\n])");
-        return Flux.fromArray(parts).filter(s -> !s.isBlank());
+        // 5. 判断是否需要工具调用
+        boolean useTools = shouldUseTools(intent) && toolCallingService.hasAvailableTools();
+        BaseLlmClient client = llmClientFactory.getDefaultClient();
+
+        log.info("Stream mode: intent={}, useTools={}, model={}",
+                intent.getIntentType(), useTools, effectiveModel);
+
+        Flux<String> contentFlux;
+
+        if (!useTools) {
+            // ─── 真流式模式：直接调用 LLM 流式 API ──────────────────
+            // 保存用户消息到短期记忆
+            memoryManager.saveMessage(sessionId, "user", message);
+
+            List<Map<String, String>> messages = contextResult.getMessages().stream()
+                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
+                    .collect(Collectors.toList());
+
+            LlmParam param = LlmParam.builder()
+                    .model(effectiveModel)
+                    .systemPrompt(DEFAULT_SYSTEM_PROMPT)
+                    .messages(messages)
+                    .temperature(0.7)
+                    .maxTokens(4096)
+                    .build();
+
+            // 累积完整响应，流式结束后写入记忆
+            StringBuilder streamContent = new StringBuilder();
+            contentFlux = client.chatStream(param)
+                    .doOnNext(streamContent::append)
+                    .doOnComplete(() -> {
+                        String full = streamContent.toString();
+                        if (!full.isEmpty()) {
+                            memoryManager.saveMessage(sessionId, "assistant", full);
+                            log.debug("Memory saved for session={}, length={}", sessionId, full.length());
+                        }
+                    });
+            log.info("Using true LLM streaming for session={}", sessionId);
+        } else {
+            // ─── 工具调用模式：同步编排 + 按句拆分 ──────────────────
+            // processChat() 内部已处理记忆保存
+            log.info("Tool-calling mode in stream: falling back to sync processing");
+            ChatResponse response = processChat(sessionId, userId, message, model);
+
+            if (response.getContent() == null) {
+                contentFlux = Flux.just("抱歉，处理请求时出现错误。");
+            } else {
+                String[] parts = response.getContent().split("(?<=[。！？.!?\\n])");
+                contentFlux = Flux.fromArray(parts).filter(s -> !s.isBlank());
+            }
+        }
+
+        return new StreamContext(
+                contentFlux,
+                intent.getIntentType().name(),
+                intent.getConfidence(),
+                taskPlan,
+                effectiveModel
+        );
     }
 
     /**

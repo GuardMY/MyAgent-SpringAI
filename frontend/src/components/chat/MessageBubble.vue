@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { marked } from 'marked'
-import { UserFilled, Cpu } from '@element-plus/icons-vue'
+import { UserFilled, Cpu, Refresh } from '@element-plus/icons-vue'
 import TokenUsage from '@/components/agent/TokenUsage.vue'
+import { useChatStore } from '@/stores/chat'
 
 const props = defineProps<{
   role: string
@@ -11,7 +12,16 @@ const props = defineProps<{
   tokenCount?: number
   tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number } | null
   timestamp?: string
+  messageId?: number
+  isError?: boolean
+  errorText?: string
 }>()
+
+const emit = defineEmits<{
+  retry: [messageId: number]
+}>()
+
+const chatStore = useChatStore()
 
 const roleLabel = computed(() => {
   return props.role === 'user' ? '你' : 'AI'
@@ -23,7 +33,13 @@ const avatarIcon = computed(() => {
 
 const renderedContent = computed(() => {
   if (!props.content) return ''
-  return marked.parse(props.content, { async: false }) as string
+  try {
+    const result = marked.parse(props.content, { async: false }) as string
+    return result || ''
+  } catch {
+    // 渲染失败时返回转义后的原始文本
+    return props.content.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  }
 })
 
 const intentLabel = computed(() => {
@@ -59,125 +75,243 @@ const formattedTime = computed(() => {
 const showTokenUsage = computed(() => {
   return props.tokenUsage && (props.tokenUsage.promptTokens > 0 || props.tokenUsage.totalTokens > 0)
 })
+
+const isEmptyContent = computed(() => {
+  return !props.content || props.content.trim() === ''
+})
 </script>
 
 <template>
-  <div class="message-bubble" :class="role">
-    <div class="message-avatar">
-      <el-avatar :size="36" :icon="avatarIcon" />
-    </div>
-    <div class="message-body">
-      <div class="message-header">
-        <span class="role-name">{{ roleLabel }}</span>
-        <el-tag
-          v-if="intentLabel && role === 'assistant'"
-          size="small"
-          :type="intentTagType as any"
-          effect="plain"
-        >
-          {{ intentLabel }}
-        </el-tag>
-        <span class="message-time">{{ formattedTime }}</span>
-        <span v-if="tokenCount && !showTokenUsage" class="token-count">{{ tokenCount }} tokens</span>
+  <div class="message-row" :class="role">
+    <div class="message-bubble" :class="[role, { 'is-error': isError }]">
+      <!-- 头像 -->
+      <div class="message-avatar">
+        <el-avatar :size="36" :icon="avatarIcon" :style="role === 'user' ? 'background: var(--primary-color)' : 'background: #7c3aed'" />
       </div>
-      <div class="message-content" v-html="renderedContent" />
-      <!-- Token用量详情 -->
-      <div v-if="showTokenUsage" class="token-usage-row">
-        <TokenUsage
-          :prompt-tokens="tokenUsage!.promptTokens"
-          :completion-tokens="tokenUsage!.completionTokens"
-          :total-tokens="tokenUsage!.totalTokens"
-        />
+
+      <!-- 消息主体 -->
+      <div class="message-body">
+        <!-- 头部信息栏 -->
+        <div class="message-header">
+          <span class="role-name">{{ roleLabel }}</span>
+          <el-tag
+            v-if="intentLabel && role === 'assistant'"
+            size="small"
+            :type="intentTagType as any"
+            effect="plain"
+          >
+            {{ intentLabel }}
+          </el-tag>
+          <span class="message-time">{{ formattedTime }}</span>
+        </div>
+
+        <!-- 消息内容区域 -->
+        <div class="message-content-wrapper">
+          <!-- 正常内容 -->
+          <div
+            v-if="!isError && !isEmptyContent"
+            class="message-content"
+            v-html="renderedContent"
+          />
+
+          <!-- 空内容兜底 -->
+          <div v-else-if="!isError && isEmptyContent" class="message-empty">
+            <span class="empty-text">（AI 未返回有效内容）</span>
+          </div>
+
+          <!-- 错误状态 -->
+          <div v-if="isError" class="message-error">
+            <div class="error-content">
+              <span class="error-icon">⚠️</span>
+              <span class="error-text">{{ errorText || '响应加载失败，请重新发送' }}</span>
+            </div>
+            <el-button
+              size="small"
+              type="primary"
+              :icon="Refresh"
+              plain
+              @click="emit('retry', props.messageId!)"
+            >
+              重新发送
+            </el-button>
+          </div>
+        </div>
+
+        <!-- Token用量详情 -->
+        <div v-if="showTokenUsage" class="token-usage-row">
+          <TokenUsage
+            :prompt-tokens="tokenUsage!.promptTokens"
+            :completion-tokens="tokenUsage!.completionTokens"
+            :total-tokens="tokenUsage!.totalTokens"
+          />
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* ========== 消息行容器 ========== */
+.message-row {
+  display: flex;
+  padding: 8px 20px;
+  max-width: 100%;
+}
+
+.message-row.user {
+  justify-content: flex-end;
+}
+
+.message-row.assistant {
+  justify-content: flex-start;
+}
+
+/* ========== 消息气泡 ========== */
 .message-bubble {
   display: flex;
-  gap: 12px;
-  padding: 16px 20px;
-  max-width: 900px;
-  margin: 0 auto;
-  width: 100%;
-  animation: fadeIn 0.25s ease;
+  gap: 10px;
+  max-width: 80%;
+  animation: fadeInUp 0.3s ease;
 }
 
 .message-bubble.user {
   flex-direction: row-reverse;
 }
 
-.message-bubble.assistant {
-  background: #fff;
-  border-bottom: 1px solid #f0f0f0;
-}
-
+/* ========== 头像 ========== */
 .message-avatar {
   flex-shrink: 0;
+  padding-top: 2px;
 }
 
+/* ========== 消息主体 ========== */
 .message-body {
-  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 
+.message-bubble.user .message-body {
+  align-items: flex-end;
+}
+
+/* ========== 头部信息栏 ========== */
 .message-header {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   flex-wrap: wrap;
-}
-
-.role-name {
-  font-weight: 600;
-  font-size: 14px;
-  color: var(--text-primary);
-}
-
-.message-time {
-  font-size: 11px;
-  color: var(--text-placeholder);
-}
-
-.token-count {
-  font-size: 11px;
-  color: var(--text-placeholder);
-  margin-left: auto;
-}
-
-.message-content {
-  font-size: 14px;
-  color: var(--text-primary);
-  line-height: 1.7;
-}
-
-.message-bubble.user .message-content {
-  background: var(--primary-light);
-  padding: 12px 16px;
-  border-radius: var(--radius-lg) 4px var(--radius-lg) var(--radius-lg);
-  max-width: 80%;
-  word-break: break-word;
-}
-
-.message-bubble.user .message-body {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
 }
 
 .message-bubble.user .message-header {
   flex-direction: row-reverse;
 }
 
+.role-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.message-time {
+  font-size: 11px;
+  color: var(--text-placeholder);
+  white-space: nowrap;
+}
+
+/* ========== 消息内容气泡 ========== */
+.message-content-wrapper {
+  max-width: 100%;
+}
+
+/* 用户消息气泡 */
+.message-bubble.user .message-content-wrapper {
+  background: var(--primary-color);
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 16px 4px 16px 16px;
+  word-break: break-word;
+}
+
+.message-bubble.user .message-content {
+  font-size: 14px;
+  line-height: 1.65;
+  color: #fff;
+}
+
+/* AI 消息气泡 */
+.message-bubble.assistant .message-content-wrapper {
+  background: #fff;
+  padding: 10px 16px;
+  border-radius: 4px 16px 16px 16px;
+  word-break: break-word;
+  border: 1px solid #e8e8ed;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.message-bubble.assistant .message-content {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text-primary);
+}
+
+/* ========== 空内容兜底 ========== */
+.message-empty {
+  padding: 4px 0;
+}
+
+.empty-text {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-style: italic;
+}
+
+/* ========== 错误状态 ========== */
+.message-bubble.is-error .message-content-wrapper {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.message-error {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.error-content {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.error-icon {
+  font-size: 16px;
+  flex-shrink: 0;
+}
+
+.error-text {
+  font-size: 13px;
+  color: #dc2626;
+  line-height: 1.5;
+}
+
+/* ========== Token用量 ========== */
 .token-usage-row {
-  margin-top: 10px;
+  margin-top: 8px;
   display: inline-block;
 }
 
-@keyframes fadeIn {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+/* ========== 动画 ========== */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 </style>

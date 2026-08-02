@@ -1,5 +1,6 @@
 package com.myagent.controller;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.dao.dto.ChatRequest;
 import com.myagent.dao.dto.ChatResponse;
@@ -7,13 +8,16 @@ import com.myagent.dao.entity.ChatMessage;
 import com.myagent.dao.entity.ChatSession;
 import com.myagent.service.AgentService;
 import com.myagent.service.ChatService;
+import com.myagent.service.StreamContext;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -70,7 +74,12 @@ public class ChatController {
     }
 
     /**
-     * 发送流式对话 (SSE)
+     * 发送流式对话 (SSE) — v0.2 真流式重构
+     *
+     * 简单对话场景：LLM token 级实时流式输出到前端
+     * 工具调用场景：退回同步编排 + 按句拆分模拟流式
+     *
+     * SSE 事件序列：多个纯文本块 → 一个 JSON 完成事件
      */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> sendMessageStream(@RequestBody ChatRequest request) {
@@ -78,6 +87,7 @@ public class ChatController {
                 request.getSessionId(),
                 request.getMessage().substring(0, Math.min(50, request.getMessage().length())));
 
+        // 1. 创建或复用会话
         Long sessionId = request.getSessionId();
         if (sessionId == null) {
             ChatSession session = chatService.createSession(
@@ -85,14 +95,113 @@ public class ChatController {
             sessionId = session.getId();
         }
 
-        // 保存用户消息
+        // 2. 保存用户消息
         chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0);
 
-        return agentService.processChatStream(
+        // 3. 获取流式上下文（意图识别 + 上下文构建 + LLM 流）
+        StreamContext ctx = agentService.processChatStream(
                 String.valueOf(sessionId),
                 request.getUserId(),
                 request.getMessage(),
                 request.getModel());
+
+        // 4. 累积完整内容用于流式结束后的 DB 持久化
+        StringBuilder fullContent = new StringBuilder();
+        final Long finalSessionId = sessionId;
+        final String intentType = ctx.getIntentType();
+        final double confidence = ctx.getIntentConfidence();
+        final Object taskPlan = ctx.getTaskPlan();
+
+        return ctx.getContentFlux()
+                .doOnNext(fullContent::append)
+                .doFinally(signalType -> {
+                    // 流式结束后持久化 AI 消息（无论正常完成/错误/取消）
+                    String content = fullContent.toString();
+                    if (!content.isEmpty()) {
+                        try {
+                            chatService.saveMessage(finalSessionId, "assistant", content,
+                                    intentType, 0);
+                            log.info("Stream saved to DB: session={}, content length={}, signal={}",
+                                    finalSessionId, content.length(), signalType);
+                        } catch (Exception e) {
+                            log.error("Failed to save streamed message: session={}", finalSessionId, e);
+                        }
+                    } else {
+                        log.warn("Stream completed with empty content: session={}, signal={}",
+                                finalSessionId, signalType);
+                    }
+                })
+                .concatWith(Mono.fromCallable(() -> buildCompleteEvent(
+                        finalSessionId, intentType, confidence, taskPlan, fullContent.toString())))
+                .onErrorResume(e -> {
+                    log.error("Stream error for session={}: {}", finalSessionId, e.getMessage());
+                    // 错误事件中携带已累积的部分内容，方便前端兜底展示
+                    String accumulatedContent = fullContent.toString();
+                    String errorJson = buildErrorEvent(finalSessionId, e.getMessage(), accumulatedContent);
+                    return Flux.just(errorJson);
+                });
+    }
+
+    /**
+     * 构建 SSE 完成事件 JSON（纯 JSON，不含 "data:" 前缀，由 Spring SSE 编码器自动添加）
+     * 始终包含 content 字段，即使序列化失败也手动拼接兜底
+     */
+    private String buildCompleteEvent(Long sessionId, String intentType, double confidence,
+                                       Object taskPlan, String fullContent) {
+        try {
+            ObjectMapper om = new ObjectMapper();
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("type", "complete");
+            data.put("sessionId", sessionId);
+            data.put("intentType", intentType);
+            data.put("intentConfidence", confidence);
+            if (taskPlan != null) {
+                data.put("taskPlan", taskPlan);
+            }
+            // 携带完整内容，方便前端直接使用
+            if (fullContent != null && !fullContent.isEmpty()) {
+                data.put("content", fullContent);
+            }
+            return om.writeValueAsString(data);
+        } catch (Exception e) {
+            log.warn("Failed to serialize complete event, using fallback", e);
+            // 兜底 JSON：始终包含 content，避免前端收到无内容的完成事件
+            String escapedContent = fullContent != null
+                    ? fullContent.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+                    : "";
+            return "{\"type\":\"complete\",\"sessionId\":" + sessionId
+                    + ",\"intentType\":\"" + (intentType != null ? intentType : "")
+                    + "\",\"content\":\"" + escapedContent + "\"}";
+        }
+    }
+
+    /**
+     * 构建 SSE 错误事件 JSON（纯 JSON，不含 "data:" 前缀，由 Spring SSE 编码器自动添加）
+     * 携带已累积的部分内容，方便前端在流式中断时仍可展示部分结果
+     */
+    private String buildErrorEvent(Long sessionId, String errorMessage, String accumulatedContent) {
+        try {
+            ObjectMapper om = new ObjectMapper();
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("type", "error");
+            data.put("sessionId", sessionId);
+            if (errorMessage != null) {
+                data.put("error", errorMessage);
+            }
+            if (accumulatedContent != null && !accumulatedContent.isEmpty()) {
+                data.put("content", accumulatedContent);
+            }
+            return om.writeValueAsString(data);
+        } catch (Exception e) {
+            // 极端情况：手动构造 JSON
+            String escapedContent = accumulatedContent != null
+                    ? accumulatedContent.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("\n", "\\n").replace("\r", "\\r")
+                    : "";
+            return "{\"type\":\"error\",\"sessionId\":" + sessionId
+                    + ",\"content\":\"" + escapedContent + "\"}";
+        }
     }
 
     /**

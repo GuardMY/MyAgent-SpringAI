@@ -4,7 +4,7 @@ import type { LlmProvider, HealthUpdateEvent } from '@/api/config'
 
 export const useConfigStore = defineStore('config', () => {
   const providers = ref<LlmProvider[]>([])
-  const currentProvider = ref('openai')
+  const currentProvider = ref('deepseek')
   const agentStatus = ref<Record<string, any>>({})
 
   function setProviders(list: LlmProvider[]) {

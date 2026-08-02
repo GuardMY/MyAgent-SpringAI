@@ -4,8 +4,19 @@
 # ===========================================
 
 # ---- Stage 1: 构建 Vue 应用 ----
-FROM node:20-alpine AS builder
+FROM node:22-alpine3.23 AS builder
 WORKDIR /build
+
+# 代理配置（通过 build-arg 传入）
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+ARG NO_PROXY
+ENV HTTP_PROXY=${HTTP_PROXY} \
+    HTTPS_PROXY=${HTTPS_PROXY} \
+    NO_PROXY=${NO_PROXY}
+
+# 使用国内 npm 镜像加速
+RUN npm config set registry https://registry.npmmirror.com
 
 # 先复制依赖配置，利用缓存
 COPY package.json package-lock.json* ./
@@ -16,7 +27,7 @@ COPY . ./
 RUN npm run build
 
 # ---- Stage 2: Nginx 运行 ----
-FROM nginx:1.27-alpine
+FROM nginx:1.29.4-alpine3.23
 
 # 复制构建产物
 COPY --from=builder /build/dist /usr/share/nginx/html

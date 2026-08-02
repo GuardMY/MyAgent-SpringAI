@@ -7,9 +7,13 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -58,29 +62,58 @@ public class DashScopeLlmClient extends BaseLlmClient {
 
     @Override
     public Flux<String> chatStream(LlmParam param) {
-        // DashScope流式: 设置stream=true，使用SSE
-        LlmParam streamParam = LlmParam.builder()
-                .model(param.getModel())
-                .temperature(param.getTemperature())
-                .systemPrompt(param.getSystemPrompt())
-                .messages(param.getMessages())
-                .maxTokens(param.getMaxTokens())
-                .stream(true)
-                .build();
-
         return Flux.create(sink -> {
             try {
-                LlmResponse response = chatSync(param);
-                if (response.isSuccess() && response.getContent() != null) {
-                    String[] sentences = response.getContent().split("(?<=[。！？.!?\\n])");
-                    for (String sentence : sentences) {
-                        if (!sentence.isBlank()) {
-                            sink.next(sentence);
-                        }
-                    }
-                }
-                sink.complete();
+                Map<String, Object> requestBody = buildRequestBody(param);
+                requestBody.put("stream", true);
+                log.info("DashScope stream request: model={}", requestBody.get("model"));
+
+                restClient.post()
+                        .uri("/chat/completions")
+                        .body(requestBody)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .exchange((clientRequest, clientResponse) -> {
+                            try (BufferedReader reader = new BufferedReader(
+                                    new InputStreamReader(clientResponse.getBody(), StandardCharsets.UTF_8))) {
+                                String line;
+                                while ((line = reader.readLine()) != null) {
+                                    if (line.startsWith("data: ")) {
+                                        String data = line.substring(6).trim();
+                                        if ("[DONE]".equals(data)) {
+                                            break;
+                                        }
+                                        if (data.isEmpty()) continue;
+
+                                        try {
+                                            @SuppressWarnings("unchecked")
+                                            Map<String, Object> chunk = objectMapper.readValue(data, Map.class);
+                                            @SuppressWarnings("unchecked")
+                                            List<Map<String, Object>> choices =
+                                                    (List<Map<String, Object>>) chunk.get("choices");
+                                            if (choices != null && !choices.isEmpty()) {
+                                                Map<String, Object> delta =
+                                                        (Map<String, Object>) choices.get(0).get("delta");
+                                                if (delta != null) {
+                                                    String content = (String) delta.get("content");
+                                                    if (content != null && !content.isEmpty()) {
+                                                        sink.next(content);
+                                                    }
+                                                }
+                                            }
+                                        } catch (Exception e) {
+                                            log.debug("Skip unparseable SSE chunk");
+                                        }
+                                    }
+                                }
+                            } catch (Exception e) {
+                                log.error("Error reading DashScope SSE stream", e);
+                                sink.error(e);
+                            }
+                            sink.complete();
+                            return null;
+                        });
             } catch (Exception e) {
+                log.error("DashScope stream chat error", e);
                 sink.error(e);
             }
         });

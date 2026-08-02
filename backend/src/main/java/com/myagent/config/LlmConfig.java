@@ -16,7 +16,7 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "myagent.llm")
 public class LlmConfig {
 
-    private String defaultProvider = "openai";
+    private String defaultProvider = "deepseek";
 
     private Map<String, ProviderConfig> providers;
 

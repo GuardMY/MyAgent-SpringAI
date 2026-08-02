@@ -53,8 +53,9 @@ public class HealthCheckScheduler {
 
     /**
      * 执行异步健康检查，完成后发布 HealthStatusChangeEvent
+     * 供外部（如 ConfigController 更新配置后）直接调用，实现即时 SSE 推送
      */
-    private void refreshWithEvent(BaseLlmClient client) {
+    public void refreshWithEvent(BaseLlmClient client) {
         client.refreshHealthAsync(() -> {
             // 异步检查完成后，发布 Spring 事件（由 SseBroadcaster 监听并推送 SSE）
             HealthStatusChangeEvent event = new HealthStatusChangeEvent(

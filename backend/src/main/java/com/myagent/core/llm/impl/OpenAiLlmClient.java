@@ -7,13 +7,18 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * OpenAI兼容接口客户端
@@ -56,47 +61,72 @@ public class OpenAiLlmClient extends BaseLlmClient {
 
     @Override
     public Flux<String> chatStream(LlmParam param) {
-        // 流式返回通过SSE实现，这里创建参数使stream=true
-        LlmParam streamParam = LlmParam.builder()
-                .model(param.getModel())
-                .temperature(param.getTemperature())
-                .topP(param.getTopP())
-                .maxTokens(param.getMaxTokens())
-                .systemPrompt(param.getSystemPrompt())
-                .messages(param.getMessages())
-                .stream(true)
-                .build();
-
         return Flux.create(sink -> {
             try {
-                Map<String, Object> requestBody = buildRequestBody(streamParam, true);
+                Map<String, Object> requestBody = buildRequestBody(param, true);
+                log.info("OpenAI stream request: model={}, messages count={}",
+                        requestBody.get("model"),
+                        ((List<?>) requestBody.get("messages")).size());
+
                 restClient.post()
                         .uri("/v1/chat/completions")
                         .body(requestBody)
-                        .retrieve()
-                        .body(String.class); // SSE流简化处理
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .exchange((clientRequest, clientResponse) -> {
+                            try (BufferedReader reader = new BufferedReader(
+                                    new InputStreamReader(clientResponse.getBody(), StandardCharsets.UTF_8))) {
+                                String line;
+                                while ((line = reader.readLine()) != null) {
+                                    if (line.startsWith("data: ")) {
+                                        String data = line.substring(6).trim();
+                                        if ("[DONE]".equals(data)) {
+                                            log.debug("OpenAI stream finished (received [DONE])");
+                                            break;
+                                        }
+                                        if (data.isEmpty()) continue;
 
-                // 简化：流式返回时，先调用同步获取完整响应再逐段发送
-                LlmResponse response = chatSync(LlmParam.builder()
-                        .model(param.getModel())
-                        .temperature(param.getTemperature())
-                        .systemPrompt(param.getSystemPrompt())
-                        .messages(param.getMessages())
-                        .maxTokens(param.getMaxTokens())
-                        .stream(false)
-                        .build());
-
-                if (response.isSuccess() && response.getContent() != null) {
-                    // 模拟流式输出：按句子拆分
-                    String[] sentences = response.getContent().split("(?<=[。！？.!?\\n])");
-                    for (String sentence : sentences) {
-                        if (!sentence.isBlank()) {
-                            sink.next(sentence);
-                        }
-                    }
-                }
-                sink.complete();
+                                        try {
+                                            @SuppressWarnings("unchecked")
+                                            Map<String, Object> chunk = objectMapper.readValue(data, Map.class);
+                                            @SuppressWarnings("unchecked")
+                                            List<Map<String, Object>> choices =
+                                                    (List<Map<String, Object>>) chunk.get("choices");
+                                            if (choices != null && !choices.isEmpty()) {
+                                                Map<String, Object> delta =
+                                                        (Map<String, Object>) choices.get(0).get("delta");
+                                                if (delta != null) {
+                                                    String content = (String) delta.get("content");
+                                                    // DeepSeek-R1 等推理模型可能有 reasoning_content
+                                                    String reasoning = (String) delta.get("reasoning_content");
+                                                    if (reasoning != null && !reasoning.isEmpty()) {
+                                                        // 推理内容用特殊前缀标记，前端可选择展示
+                                                        sink.next("[思考] " + reasoning);
+                                                    }
+                                                    if (content != null && !content.isEmpty()) {
+                                                        sink.next(content);
+                                                    }
+                                                }
+                                                // 检查 finish_reason — 可能为 stop/length/tool_calls
+                                                String finishReason = (String) choices.get(0).get("finish_reason");
+                                                if (finishReason != null && !finishReason.isEmpty()) {
+                                                    log.debug("OpenAI stream finish_reason={}", finishReason);
+                                                }
+                                            }
+                                        } catch (Exception e) {
+                                            log.debug("Skip unparseable SSE chunk: {}",
+                                                    data.length() > 80 ? data.substring(0, 80) + "..." : data);
+                                        }
+                                    }
+                                }
+                            } catch (Exception e) {
+                                log.error("Error reading OpenAI SSE stream", e);
+                                sink.error(e);
+                            }
+                            sink.complete();
+                            return null;
+                        });
             } catch (Exception e) {
+                log.error("OpenAI stream chat error", e);
                 sink.error(e);
             }
         });

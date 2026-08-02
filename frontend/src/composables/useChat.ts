@@ -5,19 +5,64 @@ import {
   streamMessage,
   getSessionMessages,
   type ChatResponse,
+  type StreamCompleteEvent,
 } from '@/api/chat'
 import { marked } from 'marked'
 import { ElMessage } from 'element-plus'
+
+/** 重试最大次数 */
+const MAX_RETRY = 2
+
+/** 推理/思考内容前缀标记 */
+const THINKING_PREFIX = '[思考] '
 
 export function useChat() {
   const chatStore = useChatStore()
   const inputMessage = ref('')
   const streamingOutput = ref('')
+  /** 流式推理内容（DeepSeek-R1 等模型的思考过程） */
+  const reasoningContent = ref('')
+  /** 当前重试计数 */
+  const retryCount = ref(0)
 
   // 渲染 Markdown
   function renderMarkdown(text: string): string {
     if (!text) return ''
-    return marked.parse(text, { async: false }) as string
+    try {
+      const result = marked.parse(text, { async: false }) as string
+      return result || ''
+    } catch {
+      return text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    }
+  }
+
+  /** 构建 assistant 消息对象 */
+  function buildAssistantMessage(
+    id: number,
+    sessionId: number,
+    content: string,
+    intentType: string,
+    tokenUsage: ChatResponse['tokenUsage'],
+    intentConfidence?: number,
+    taskPlan?: any
+  ) {
+    return {
+      id,
+      sessionId,
+      role: 'assistant' as const,
+      content,
+      tokenCount: tokenUsage?.totalTokens || 0,
+      intentType: intentType || '',
+      createTime: new Date().toISOString(),
+      tokenUsage: tokenUsage || null,
+      intentConfidence,
+      taskPlan: taskPlan || null,
+    } as any
+  }
+
+  /** 构建错误消息 */
+  function buildErrorMessage(id: number, sessionId: number, errorText: string) {
+    return buildAssistantMessage(id, sessionId, errorText, '', undefined)
   }
 
   // 发送消息 (同步)
@@ -38,6 +83,7 @@ export function useChat() {
 
     inputMessage.value = ''
     chatStore.setLoading(true)
+    chatStore.setIsStreaming(false)
     streamingOutput.value = ''
 
     try {
@@ -56,30 +102,27 @@ export function useChat() {
       }
 
       // 添加AI回复
-      chatStore.addMessage({
-        id: Date.now() + 1,
-        sessionId: data.sessionId,
-        role: 'assistant',
-        content: data.content,
-        tokenCount: data.tokenUsage?.totalTokens || 0,
-        intentType: data.intentType || '',
-        createTime: new Date().toISOString(),
-        tokenUsage: data.tokenUsage || null,
-        taskPlan: data.taskPlan || null,
-        intentConfidence: data.intentConfidence,
-      } as any)
-    } catch (error) {
-      chatStore.addMessage({
-        id: Date.now() + 1,
-        sessionId: chatStore.currentSessionId || 0,
-        role: 'assistant',
-        content: '抱歉，请求处理失败。请检查后端服务是否正常运行。',
-        tokenCount: 0,
-        intentType: '',
-        createTime: new Date().toISOString(),
-      } as any)
+      chatStore.addMessage(buildAssistantMessage(
+        Date.now() + 1,
+        data.sessionId,
+        data.content || '',
+        data.intentType || '',
+        data.tokenUsage,
+        data.intentConfidence,
+        data.taskPlan
+      ))
+    } catch (error: any) {
+      const errMsgId = Date.now() + 1
+      const sessionId = chatStore.currentSessionId || 0
+      const errorText = error?.name === 'AbortError'
+        ? '请求超时，请重试'
+        : '响应加载失败，请重新发送'
+
+      chatStore.addMessage(buildErrorMessage(errMsgId, sessionId, errorText))
+      chatStore.setMessageError(errMsgId, errorText, true)
     } finally {
       chatStore.setLoading(false)
+      chatStore.setIsStreaming(false)
     }
   }
 
@@ -88,27 +131,58 @@ export function useChat() {
     const content = inputMessage.value.trim()
     if (!content || chatStore.loading) return
 
-    // 添加用户消息
-    chatStore.addMessage({
-      id: Date.now(),
-      sessionId: chatStore.currentSessionId || 0,
-      role: 'user',
-      content,
-      tokenCount: 0,
-      intentType: '',
-      createTime: new Date().toISOString(),
-    } as any)
+    retryCount.value = 0
+    await doSendStream(content)
+  }
 
-    inputMessage.value = ''
+  /** 执行流式发送（支持重试） */
+  async function doSendStream(content: string) {
+    // 如果是首次发送（非重试），添加用户消息
+    const isRetry = retryCount.value > 0
+    const userMsgId = Date.now()
+
+    if (!isRetry) {
+      chatStore.addMessage({
+        id: userMsgId,
+        sessionId: chatStore.currentSessionId || 0,
+        role: 'user',
+        content,
+        tokenCount: 0,
+        intentType: '',
+        createTime: new Date().toISOString(),
+      } as any)
+
+      inputMessage.value = ''
+    }
+
     chatStore.setLoading(true)
+    chatStore.setIsStreaming(true)
     chatStore.setStreamingContent('')
+    reasoningContent.value = ''
 
-    // 临时AI消息ID
-    const aiMsgId = Date.now() + 1
+    // AI 消息ID（重试时复用之前的ID）
+    const aiMsgId = isRetry
+      ? (chatStore.messages.find(m => m.role === 'assistant' && chatStore.getMessageError(m.id))?.id || Date.now() + 1)
+      : Date.now() + 1
+
+    // 清除之前的错误
+    chatStore.clearMessageError(aiMsgId)
+
+    // 创建外部 AbortSignal 用于中断生成，存入 store 共享
+    const userAbortController = new AbortController()
+    chatStore.setStreamAbortController(userAbortController)
 
     try {
       let fullContent = ''
       let sessionId = chatStore.currentSessionId
+      const completeMeta = ref<{
+        intentType: string
+        intentConfidence?: number
+        tokenUsage?: ChatResponse['tokenUsage']
+        taskPlan?: any
+        completeContent?: string
+        isError?: boolean
+      }>({ intentType: '' })
 
       await streamMessage(
         {
@@ -118,43 +192,159 @@ export function useChat() {
           stream: true,
         },
         (chunk: string) => {
+          // 处理推理/思考内容（DeepSeek-R1 等模型）
+          if (chunk.startsWith(THINKING_PREFIX)) {
+            const reasoning = chunk.substring(THINKING_PREFIX.length)
+            reasoningContent.value += reasoning
+            return // 推理内容不展示在主内容区
+          }
           fullContent += chunk
-          chatStore.setStreamingContent(fullContent)
+          // 流式输出时实时渲染 Markdown
+          chatStore.setStreamingContent(renderMarkdown(fullContent))
         },
-        (response: ChatResponse) => {
-          // 流式完成回调
+        (response: StreamCompleteEvent) => {
           if (response.sessionId && !sessionId) {
             sessionId = response.sessionId
             chatStore.setCurrentSession(sessionId)
           }
-        }
+          completeMeta.value = {
+            intentType: response.intentType || '',
+            intentConfidence: response.intentConfidence,
+            tokenUsage: response.tokenUsage,
+            taskPlan: response.taskPlan,
+            // 使用完成事件中的完整内容（由后端拼接）作为兜底
+            completeContent: response.content,
+            // 标记是否为错误事件
+            isError: response.type === 'error',
+          }
+        },
+        userAbortController.signal
       )
+
+      // 保存流式渲染内容作为第三级兜底（在清除前）
+      const streamedContent = chatStore.streamingContent
 
       // 流式完成后，替换为完整消息
       chatStore.setStreamingContent('')
-      chatStore.addMessage({
-        id: aiMsgId,
-        sessionId: sessionId || 0,
-        role: 'assistant',
-        content: fullContent,
-        tokenCount: 0,
-        intentType: '',
-        createTime: new Date().toISOString(),
-      } as any)
-    } catch (error) {
+      chatStore.setIsStreaming(false)
+
+      // 优先使用累积的 chunks，兜底使用完成事件中的 content，最后使用流式渲染内容
+      const finalContent = fullContent
+        || completeMeta.value.completeContent
+        || (streamedContent ? streamedContent.replace(/<[^>]*>/g, '') : '')
+        || '（AI 未返回有效内容）'
+
+      // 如果是重试，替换之前的错误消息
+      if (isRetry) {
+        chatStore.replaceMessage(aiMsgId, buildAssistantMessage(
+          aiMsgId,
+          sessionId || 0,
+          finalContent,
+          completeMeta.value.intentType,
+          completeMeta.value.tokenUsage,
+          completeMeta.value.intentConfidence,
+          completeMeta.value.taskPlan
+        ))
+      } else {
+        chatStore.addMessage(buildAssistantMessage(
+          aiMsgId,
+          sessionId || 0,
+          finalContent,
+          completeMeta.value.intentType,
+          completeMeta.value.tokenUsage,
+          completeMeta.value.intentConfidence,
+          completeMeta.value.taskPlan
+        ))
+      }
+      retryCount.value = 0
+    } catch (error: any) {
+      // 在清除之前先保存当前已接收的流式内容（用于用户中断场景）
+      const partialStreamContent = chatStore.streamingContent
       chatStore.setStreamingContent('')
-      chatStore.addMessage({
-        id: aiMsgId,
-        sessionId: chatStore.currentSessionId || 0,
-        role: 'assistant',
-        content: '抱歉，请求处理失败。请检查后端服务是否正常运行。',
-        tokenCount: 0,
-        intentType: '',
-        createTime: new Date().toISOString(),
-      } as any)
+      chatStore.setIsStreaming(false)
+
+      const sessionId = chatStore.currentSessionId || 0
+      const isAbort = error?.name === 'AbortError'
+
+      // 区分用户主动中断 vs 超时/网络错误
+      const isUserAbort = userAbortController.signal.aborted && isAbort
+
+      if (isUserAbort) {
+        // 用户主动中断：保留已接收的内容
+        const partialContent = partialStreamContent || ''
+        if (partialContent) {
+          // 从 Markdown 中提取纯文本（简单处理：去掉 HTML 标签）
+          const plainText = partialContent.replace(/<[^>]*>/g, '')
+          if (plainText.trim()) {
+            chatStore.addMessage(buildAssistantMessage(
+              aiMsgId,
+              sessionId,
+              plainText + '\n\n*（已中断）*',
+              '',
+              undefined
+            ))
+          }
+        }
+        streamingOutput.value = ''
+        retryCount.value = 0
+        return
+      }
+
+      const errorText = isAbort ? '请求超时，请重试' : '响应加载失败，请重新发送'
+
+      if (retryCount.value < MAX_RETRY) {
+        // 自动重试
+        retryCount.value++
+        ElMessage.warning(`请求失败，正在自动重试 (${retryCount.value}/${MAX_RETRY})...`)
+        return doSendStream(content)
+      }
+
+      // 重试次数耗尽，显示错误消息
+      if (isRetry) {
+        chatStore.replaceMessage(aiMsgId, buildErrorMessage(aiMsgId, sessionId, errorText))
+      } else {
+        chatStore.addMessage(buildErrorMessage(aiMsgId, sessionId, errorText))
+      }
+
+      chatStore.setMessageError(aiMsgId, errorText, true)
+      retryCount.value = 0
     } finally {
       chatStore.setLoading(false)
+      chatStore.setIsStreaming(false)
+      chatStore.setStreamAbortController(null)
     }
+  }
+
+  /** 重试发送（用户点击重试按钮） */
+  async function retryMessage(messageId: number) {
+    // 找到该消息之前的用户消息
+    const msgIndex = chatStore.messages.findIndex(m => m.id === messageId)
+    if (msgIndex < 0) return
+
+    // 找到之前对应的用户消息内容
+    const userMsg = chatStore.messages
+      .slice(0, msgIndex)
+      .reverse()
+      .find(m => m.role === 'user')
+
+    if (!userMsg) {
+      ElMessage.warning('无法找到原始消息进行重试')
+      return
+    }
+
+    // 移除失败的 AI 消息
+    chatStore.messages.splice(msgIndex, 1)
+    chatStore.clearMessageError(messageId)
+
+    // 重新发送
+    retryCount.value = 0
+    await doSendStream(userMsg.content)
+  }
+
+  /** 中断当前流式生成 */
+  function stopGeneration() {
+    chatStore.abortStream()
+    ElMessage.info('已中断生成')
   }
 
   // 切换流式/同步模式
@@ -173,17 +363,25 @@ export function useChat() {
     try {
       const res = await getSessionMessages(sessionId)
       chatStore.setMessages((res.data || []) as any)
-    } catch {}
+      // 清除所有历史错误
+      chatStore.messageErrors = []
+    } catch {
+      ElMessage.warning('加载历史消息失败')
+    }
   }
 
   return {
     inputMessage,
     streamingOutput,
+    reasoningContent,
     streamMode,
     send,
     sendStream,
     doSend,
     loadMessages,
     renderMarkdown,
+    retryMessage,
+    retryCount,
+    stopGeneration,
   }
 }

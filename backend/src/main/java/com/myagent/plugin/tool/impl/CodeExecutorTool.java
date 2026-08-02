@@ -91,7 +91,7 @@ public class CodeExecutorTool implements ToolExecutor {
     private ExecutionResult executeInDocker(String code, String language) throws Exception {
         String image = switch (language) {
             case "python" -> config.getDockerImage();
-            case "javascript" -> "node:20-slim";
+            case "javascript" -> "node:22-alpine3.23";
             default -> throw new IllegalArgumentException("Unsupported language: " + language);
         };
 

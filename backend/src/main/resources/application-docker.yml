@@ -21,11 +21,11 @@ spring:
 
   ai:
     openai:
-      api-key: ${OPENAI_API_KEY:sk-demo}
-      base-url: ${OPENAI_BASE_URL:https://api.openai.com}
+      api-key: ${DEEPSEEK_API_KEY:sk-your-deepseek-api-key}
+      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
       chat:
         options:
-          model: ${OPENAI_MODEL:gpt-4o}
+          model: ${DEEPSEEK_MODEL:deepseek-chat}
           temperature: 0.7
           max-tokens: 4096
 
@@ -37,19 +37,12 @@ myagent:
       access-token-expiration: 3600000
       refresh-token-expiration: 604800000
   llm:
-    default-provider: ${LLM_DEFAULT_PROVIDER:openai}
+    default-provider: ${LLM_DEFAULT_PROVIDER:deepseek}
     providers:
-      openai:
-        api-key: ${OPENAI_API_KEY:sk-demo}
-        base-url: ${OPENAI_BASE_URL:https://api.openai.com}
-        model: ${OPENAI_MODEL:gpt-4o}
-      dashscope:
-        api-key: ${DASHSCOPE_API_KEY:}
-        base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
-        model: qwen-plus
-      ollama:
-        base-url: ${OLLAMA_BASE_URL:http://ollama:11434}
-        model: ${OLLAMA_MODEL:qwen2.5:7b}
+      deepseek:
+        api-key: ${DEEPSEEK_API_KEY:sk-your-deepseek-api-key}
+        base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+        model: ${DEEPSEEK_MODEL:deepseek-chat}
 
   # RAG
   rag:

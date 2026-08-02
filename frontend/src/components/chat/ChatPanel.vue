@@ -1,13 +1,21 @@
 <script setup lang="ts">
-import { ref, watch, nextTick } from 'vue'
-import { Cpu } from '@element-plus/icons-vue'
+import { ref, watch, nextTick, computed } from 'vue'
+import { Cpu, ChatDotRound, Loading, Memo, Guide, Aim, VideoPause } from '@element-plus/icons-vue'
 import { useChatStore } from '@/stores/chat'
+import { useChat } from '@/composables/useChat'
 import MessageBubble from './MessageBubble.vue'
 import TaskPlanCard from '@/components/agent/TaskPlanCard.vue'
 import IntentBadge from '@/components/agent/IntentBadge.vue'
 
+const emit = defineEmits<{
+  retry: [messageId: number]
+}>()
+
 const chatStore = useChatStore()
+const { reasoningContent } = useChat()
 const messagesContainer = ref<HTMLElement | null>(null)
+/** 推理面板是否展开 */
+const showReasoning = ref(true)
 
 // 自动滚动到底部
 function scrollToBottom() {
@@ -29,12 +37,34 @@ watch(
     if (newVal) scrollToBottom()
   }
 )
+
+watch(
+  () => reasoningContent.value,
+  (newVal) => {
+    if (newVal) scrollToBottom()
+  }
+)
+
+// 是否有流式内容
+const hasStreamingContent = computed(() => {
+  return chatStore.isStreaming && chatStore.streamingContent
+})
+
+// 是否有推理内容
+const hasReasoningContent = computed(() => {
+  return chatStore.isStreaming && reasoningContent.value
+})
+
+// 是否处于等待响应阶段（loading 但还没开始流式输出）
+const isWaitingResponse = computed(() => {
+  return chatStore.loading && !chatStore.isStreaming
+})
 </script>
 
 <template>
   <div class="chat-panel" ref="messagesContainer">
     <!-- 空状态 -->
-    <div v-if="chatStore.messages.length === 0 && !chatStore.streamingContent" class="empty-state">
+    <div v-if="chatStore.messages.length === 0 && !chatStore.streamingContent && !chatStore.loading" class="empty-state">
       <div class="empty-icon">
         <el-icon :size="64" color="#dcdfe6"><ChatDotRound /></el-icon>
       </div>
@@ -81,27 +111,67 @@ watch(
         :token-count="msg.tokenCount"
         :token-usage="(msg as any).tokenUsage"
         :timestamp="msg.createTime"
+        :is-error="!!chatStore.getMessageError(msg.id)"
+        :error-text="chatStore.getMessageError(msg.id)?.errorText"
+        :message-id="msg.id"
+        @retry="(messageId: number) => emit('retry', messageId)"
       />
     </template>
 
-    <!-- 流式输出 -->
-    <div v-if="chatStore.streamingContent" class="streaming-bubble">
-      <div class="streaming-avatar">
-        <el-avatar :size="36" :icon="Cpu" />
-      </div>
-      <div class="streaming-body">
-        <div class="streaming-header">
-          <span class="streaming-label">AI 正在输出...</span>
-          <span class="typing-dot" />
+    <!-- 等待响应：请求已发出，等待首字节 -->
+    <div v-if="isWaitingResponse" class="waiting-indicator">
+      <div class="waiting-bubble">
+        <div class="waiting-avatar">
+          <el-avatar :size="36" :icon="Cpu" style="background: #7c3aed" />
         </div>
-        <div class="message-content" v-html="chatStore.streamingContent" />
+        <div class="waiting-body">
+          <div class="thinking-dots">
+            <span class="dot" />
+            <span class="dot" />
+            <span class="dot" />
+          </div>
+          <span class="waiting-text">AI 思考中...</span>
+        </div>
       </div>
     </div>
 
-    <!-- 加载指示器 -->
-    <div v-if="chatStore.loading && !chatStore.streamingContent" class="loading-indicator">
-      <el-icon class="is-loading" :size="20"><Loading /></el-icon>
-      <span>思考中...</span>
+    <!-- 流式输出：推理/思考过程（DeepSeek-R1 等模型） -->
+    <div v-if="hasReasoningContent" class="reasoning-panel">
+      <div class="reasoning-header" @click="showReasoning = !showReasoning">
+        <span class="reasoning-icon">🧠</span>
+        <span class="reasoning-label">思考过程</span>
+        <span class="reasoning-toggle">{{ showReasoning ? '收起' : '展开' }}</span>
+      </div>
+      <div v-if="showReasoning" class="reasoning-content">
+        {{ reasoningContent }}
+      </div>
+    </div>
+
+    <!-- 流式输出：正在接收并展示内容 -->
+    <div v-if="hasStreamingContent" class="streaming-bubble">
+      <div class="streaming-avatar">
+        <el-avatar :size="36" :icon="Cpu" style="background: #7c3aed" />
+      </div>
+      <div class="streaming-body">
+        <div class="streaming-header">
+          <span class="streaming-label">AI 正在输出</span>
+          <span class="typing-dot" />
+          <el-button
+            size="small"
+            type="danger"
+            :icon="VideoPause"
+            text
+            class="stop-btn"
+            @click="chatStore.abortStream()"
+          >
+            中断
+          </el-button>
+        </div>
+        <div class="streaming-content-wrapper">
+          <div class="message-content" v-html="chatStore.streamingContent" />
+          <span class="cursor-blink">|</span>
+        </div>
+      </div>
     </div>
 
     <!-- 底部锚点 -->
@@ -180,25 +250,87 @@ watch(
 
 /* ---- Intent bar ---- */
 .intent-bar {
-  max-width: 900px;
+  max-width: 80%;
   margin: 0 auto 4px;
   padding: 0 20px;
 }
 
-/* ---- Streaming bubble ---- */
+/* ========== 等待响应状态 ========== */
+.waiting-indicator {
+  display: flex;
+  padding: 8px 20px;
+}
+
+.waiting-bubble {
+  display: flex;
+  gap: 10px;
+  max-width: 80%;
+  animation: fadeInUp 0.3s ease;
+}
+
+.waiting-avatar {
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+
+.waiting-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff;
+  padding: 12px 20px;
+  border-radius: 4px 16px 16px 16px;
+  border: 1px solid #e8e8ed;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.waiting-text {
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+/* 思考中的跳动圆点 */
+.thinking-dots {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.thinking-dots .dot {
+  width: 7px;
+  height: 7px;
+  background: var(--primary-color);
+  border-radius: 50%;
+  animation: dotBounce 1.4s ease-in-out infinite;
+}
+
+.thinking-dots .dot:nth-child(1) { animation-delay: 0s; }
+.thinking-dots .dot:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots .dot:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes dotBounce {
+  0%, 80%, 100% {
+    opacity: 0.2;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+/* ========== 流式输出气泡 ========== */
 .streaming-bubble {
   display: flex;
-  gap: 12px;
-  padding: 16px 20px;
-  max-width: 900px;
-  margin: 0 auto;
-  width: 100%;
-  background: #fff;
-  border-bottom: 1px solid #f0f0f0;
+  gap: 10px;
+  padding: 8px 20px;
+  max-width: 100%;
+  animation: fadeInUp 0.3s ease;
 }
 
 .streaming-avatar {
   flex-shrink: 0;
+  padding-top: 2px;
 }
 
 .streaming-body {
@@ -210,12 +342,12 @@ watch(
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
 .streaming-label {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13px;
   color: var(--primary-color);
 }
 
@@ -227,19 +359,105 @@ watch(
   animation: pulse 1s infinite;
 }
 
+.streaming-content-wrapper {
+  background: #fff;
+  padding: 10px 16px;
+  border-radius: 4px 16px 16px 16px;
+  border: 1px solid #e8e8ed;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  word-break: break-word;
+  display: inline-block;
+  max-width: 100%;
+}
+
+.cursor-blink {
+  color: var(--primary-color);
+  font-weight: bold;
+  animation: blink 0.8s infinite;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* ========== 中断按钮 ========== */
+.stop-btn {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+/* ========== 推理/思考面板 ========== */
+.reasoning-panel {
+  max-width: 80%;
+  margin: 4px 20px 8px;
+  border: 1px solid #e8d5f5;
+  border-radius: var(--radius-md);
+  background: #faf5ff;
+  overflow: hidden;
+  animation: fadeInUp 0.3s ease;
+}
+
+.reasoning-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+  user-select: none;
+  transition: background var(--transition-fast);
+}
+
+.reasoning-header:hover {
+  background: #f3e8ff;
+}
+
+.reasoning-icon {
+  font-size: 14px;
+}
+
+.reasoning-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #7c3aed;
+}
+
+.reasoning-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.reasoning-content {
+  padding: 0 14px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 200px;
+  overflow-y: auto;
+  border-top: 1px solid #f0e0ff;
+  padding-top: 8px;
+  margin: 0 14px;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }
 }
 
-/* ---- Loading ---- */
-.loading-indicator {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 30px;
-  color: var(--text-muted);
-  font-size: 14px;
+/* ========== 动画 ========== */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 </style>
