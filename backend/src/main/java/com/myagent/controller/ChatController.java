@@ -31,6 +31,9 @@ import java.util.Map;
 @CrossOrigin(origins = "*")
 public class ChatController {
 
+    private static final String THINKING_PREFIX = "[思考] ";
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
     private final AgentService agentService;
     private final ChatService chatService;
 
@@ -79,7 +82,7 @@ public class ChatController {
      * 简单对话场景：LLM token 级实时流式输出到前端
      * 工具调用场景：退回同步编排 + 按句拆分模拟流式
      *
-     * SSE 事件序列：多个纯文本块 → 一个 JSON 完成事件
+     * SSE 事件序列：session → 多个 reasoning/content JSON 块 → 完成事件
      */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<String> sendMessageStream(@RequestBody ChatRequest request) {
@@ -89,10 +92,11 @@ public class ChatController {
 
         // 1. 创建或复用会话
         Long sessionId = request.getSessionId();
+        ChatSession createdSession = null;
         if (sessionId == null) {
-            ChatSession session = chatService.createSession(
+            createdSession = chatService.createSession(
                     request.getUserId(), request.getModel());
-            sessionId = session.getId();
+            sessionId = createdSession.getId();
         }
 
         // 2. 保存用户消息
@@ -108,29 +112,29 @@ public class ChatController {
         // 4. 累积完整内容用于流式结束后的 DB 持久化
         StringBuilder fullContent = new StringBuilder();
         final Long finalSessionId = sessionId;
+        final ChatSession finalCreatedSession = createdSession;
         final String intentType = ctx.getIntentType();
         final double confidence = ctx.getIntentConfidence();
         final Object taskPlan = ctx.getTaskPlan();
 
-        return ctx.getContentFlux()
-                .doOnNext(fullContent::append)
-                .doFinally(signalType -> {
-                    // 流式结束后持久化 AI 消息（无论正常完成/错误/取消）
-                    String content = fullContent.toString();
-                    if (!content.isEmpty()) {
-                        try {
-                            chatService.saveMessage(finalSessionId, "assistant", content,
-                                    intentType, 0);
-                            log.info("Stream saved to DB: session={}, content length={}, signal={}",
-                                    finalSessionId, content.length(), signalType);
-                        } catch (Exception e) {
-                            log.error("Failed to save streamed message: session={}", finalSessionId, e);
-                        }
-                    } else {
-                        log.warn("Stream completed with empty content: session={}, signal={}",
-                                finalSessionId, signalType);
+        Flux<String> contentEvents = ctx.getContentFlux()
+                .map(chunk -> {
+                    if (chunk.startsWith(THINKING_PREFIX)) {
+                        return buildChunkEvent("reasoning", chunk.substring(THINKING_PREFIX.length()));
                     }
+                    fullContent.append(chunk);
+                    return buildChunkEvent("content", chunk);
                 })
+                .doOnComplete(() -> persistStreamedMessage(
+                        finalSessionId, intentType, fullContent.toString(), "complete"))
+                .doOnError(error -> persistStreamedMessage(
+                        finalSessionId, intentType, fullContent.toString(), "error"))
+                .doOnCancel(() -> persistStreamedMessage(
+                        finalSessionId, intentType, fullContent.toString(), "cancel"));
+
+        // The client needs the id before the first LLM token so a newly
+        // created conversation can appear in the sidebar immediately.
+        return Flux.concat(Mono.just(buildSessionEvent(finalSessionId, finalCreatedSession)), contentEvents)
                 .concatWith(Mono.fromCallable(() -> buildCompleteEvent(
                         finalSessionId, intentType, confidence, taskPlan, fullContent.toString())))
                 .onErrorResume(e -> {
@@ -140,6 +144,55 @@ public class ChatController {
                     String errorJson = buildErrorEvent(finalSessionId, e.getMessage(), accumulatedContent);
                     return Flux.just(errorJson);
                 });
+    }
+
+    private String buildSessionEvent(Long sessionId, ChatSession createdSession) {
+        try {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("type", "session");
+            data.put("sessionId", sessionId);
+            if (createdSession != null) {
+                data.put("sessionName", createdSession.getSessionName());
+                data.put("userId", createdSession.getUserId());
+                data.put("model", createdSession.getModel());
+                data.put("status", createdSession.getStatus());
+            }
+            return OBJECT_MAPPER.writeValueAsString(data);
+        } catch (Exception e) {
+            log.warn("Failed to serialize session stream event", e);
+            return "{\"type\":\"session\",\"sessionId\":" + sessionId + "}";
+        }
+    }
+
+    private String buildChunkEvent(String type, String content) {
+        try {
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("type", type);
+            data.put("content", content);
+            return OBJECT_MAPPER.writeValueAsString(data);
+        } catch (Exception e) {
+            log.warn("Failed to serialize {} stream event", type, e);
+            String escapedContent = content != null
+                    ? content.replace("\\", "\\\\").replace("\"", "\\\"")
+                    .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+                    : "";
+            return "{\"type\":\"" + type + "\",\"content\":\"" + escapedContent + "\"}";
+        }
+    }
+
+    private void persistStreamedMessage(Long sessionId, String intentType, String content, String signal) {
+        // Reasoning content is removed before this method is called.
+        if (content.isEmpty()) {
+            log.warn("Stream completed with empty content: session={}, signal={}", sessionId, signal);
+            return;
+        }
+        try {
+            chatService.saveMessage(sessionId, "assistant", content, intentType, 0);
+            log.info("Stream saved to DB: session={}, content length={}, signal={}",
+                    sessionId, content.length(), signal);
+        } catch (Exception e) {
+            log.error("Failed to save streamed message: session={}", sessionId, e);
+        }
     }
 
     /**

@@ -26,6 +26,19 @@ export const useChatStore = defineStore('chat', () => {
     sessions.value = list
   }
 
+  function upsertSession(session: ChatSession) {
+    const index = sessions.value.findIndex(item => item.id === session.id)
+    if (index >= 0) {
+      sessions.value.splice(index, 1, session)
+      return
+    }
+    sessions.value.unshift(session)
+  }
+
+  function removeSession(sessionId: number) {
+    sessions.value = sessions.value.filter(session => session.id !== sessionId)
+  }
+
   function setCurrentSession(id: number | null) {
     currentSessionId.value = id
   }
@@ -103,6 +116,8 @@ export const useChatStore = defineStore('chat', () => {
     messageErrors,
     streamAbortController,
     setSessions,
+    upsertSession,
+    removeSession,
     setCurrentSession,
     setMessages,
     addMessage,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useChatStore } from '@/stores/chat'
 import { getSessions, createSession, deleteSession, renameSession, type ChatSession } from '@/api/chat'
@@ -10,7 +10,7 @@ const router = useRouter()
 const route = useRoute()
 const chatStore = useChatStore()
 
-const sessions = ref<ChatSession[]>([])
+const sessions = computed(() => chatStore.sessions)
 const renamingSession = ref<number | null>(null)
 const renameInput = ref('')
 
@@ -33,14 +33,14 @@ function navigateTo(path: string) {
 async function loadSessions() {
   try {
     const res = await getSessions()
-    sessions.value = res.data || []
-    chatStore.setSessions(sessions.value)
+    const sessionList = res.data || []
+    chatStore.setSessions(sessionList)
 
     // Restore the most recent conversation on startup so the chat view shows
     // its history before the user sends the next message. Do not change the
     // active session while a request is creating one in the background.
-    if (!chatStore.currentSessionId && !chatStore.loading && sessions.value.length > 0) {
-      chatStore.setCurrentSession(sessions.value[0].id)
+    if (!chatStore.currentSessionId && !chatStore.loading && sessionList.length > 0) {
+      chatStore.setCurrentSession(sessionList[0].id)
     }
   } catch {}
 }
@@ -50,10 +50,10 @@ async function handleNewSession() {
     const res = await createSession()
     const session = (res as any).data
     if (session) {
+      chatStore.upsertSession(session)
       chatStore.setCurrentSession(session.id)
       chatStore.setMessages([])
       router.push('/chat')
-      await loadSessions()
     }
   } catch {}
 }
@@ -64,6 +64,7 @@ async function handleDeleteSession(session: ChatSession) {
       type: 'warning',
     })
     await deleteSession(session.id)
+    chatStore.removeSession(session.id)
     if (chatStore.currentSessionId === session.id) {
       chatStore.setCurrentSession(null)
       chatStore.setMessages([])

@@ -3,6 +3,7 @@ import { useChatStore } from '@/stores/chat'
 import {
   sendMessage,
   streamMessage,
+  getSessions,
   getSessionMessages,
   type ChatResponse,
   type StreamCompleteEvent,
@@ -40,6 +41,15 @@ export function useChat() {
       return result || ''
     } catch {
       return text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    }
+  }
+
+  async function refreshSessions() {
+    try {
+      const res = await getSessions()
+      chatStore.setSessions(res.data || [])
+    } catch {
+      // A session refresh should not interrupt the active chat response.
     }
   }
 
@@ -121,6 +131,7 @@ export function useChat() {
         const userMessage = chatStore.messages.find(message => message.id === userMsgId)
         if (userMessage) userMessage.sessionId = data.sessionId
         chatStore.setCurrentSession(data.sessionId)
+        void refreshSessions()
       }
 
     } catch (error: any) {
@@ -214,14 +225,16 @@ export function useChat() {
           model: chatStore.selectedModel || undefined,
           stream: true,
         },
-        (chunk: string) => {
-          // 处理推理/思考内容（DeepSeek-R1 等模型）
-          if (chunk.startsWith(THINKING_PREFIX)) {
-            const reasoning = chunk.substring(THINKING_PREFIX.length)
+        (chunk) => {
+          // Support the old prefix protocol while the backend rolls forward.
+          if (chunk.type === 'reasoning' || chunk.content.startsWith(THINKING_PREFIX)) {
+            const reasoning = chunk.type === 'reasoning'
+              ? chunk.content
+              : chunk.content.substring(THINKING_PREFIX.length)
             reasoningContent.value += reasoning
             return // 推理内容不展示在主内容区
           }
-          fullContent += chunk
+          fullContent += chunk.content
           // 流式输出时实时渲染 Markdown
           chatStore.setStreamingContent(renderMarkdown(fullContent))
         },
@@ -239,6 +252,28 @@ export function useChat() {
             // 标记是否为错误事件
             isError: response.type === 'error',
             error: response.error,
+          }
+        },
+        (createdSession) => {
+          sessionId = createdSession.sessionId
+          const userMessage = chatStore.messages.find(message => message.id === userMsgId)
+          if (userMessage) userMessage.sessionId = sessionId
+
+          if (createdSession.sessionName) {
+            const timestamp = new Date().toISOString()
+            chatStore.upsertSession({
+              id: sessionId,
+              sessionName: createdSession.sessionName,
+              userId: createdSession.userId || 'default',
+              model: createdSession.model || '',
+              status: createdSession.status || 'active',
+              createTime: timestamp,
+              updateTime: timestamp,
+            })
+          }
+
+          if (!chatStore.currentSessionId) {
+            chatStore.setCurrentSession(sessionId)
           }
         },
         userAbortController.signal
@@ -292,7 +327,7 @@ export function useChat() {
         ))
       }
 
-      // Set the newly-created session only after the assistant is present.
+      // Older servers provide the session id only in the completion event.
       // The ChatView watcher skips reloads while this request is still active.
       if (sessionId && !chatStore.currentSessionId) {
         const userMessage = chatStore.messages.find(message => message.id === userMsgId)
@@ -303,6 +338,7 @@ export function useChat() {
           ))
         if (userMessage) userMessage.sessionId = sessionId
         chatStore.setCurrentSession(sessionId)
+        void refreshSessions()
       }
       retryCount.value = 0
     } catch (error: any) {

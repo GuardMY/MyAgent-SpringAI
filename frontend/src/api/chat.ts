@@ -37,6 +37,20 @@ export interface StreamCompleteEvent {
   error?: string
 }
 
+export interface StreamChunkEvent {
+  type: 'content' | 'reasoning'
+  content: string
+}
+
+export interface StreamSessionEvent {
+  type: 'session'
+  sessionId: number
+  sessionName?: string
+  userId?: string
+  model?: string | null
+  status?: string
+}
+
 export interface ChatSession {
   id: number
   sessionName: string
@@ -75,8 +89,9 @@ export function sendMessage(data: ChatRequest): Promise<{ code: number; data: Ch
  */
 export async function streamMessage(
   data: ChatRequest,
-  onChunk: (chunk: string) => void,
+  onChunk: (chunk: StreamChunkEvent) => void,
   onComplete?: (response: StreamCompleteEvent) => void,
+  onSession?: (session: StreamSessionEvent) => void,
   signal?: AbortSignal
 ): Promise<AbortController> {
   const controller = new AbortController()
@@ -99,15 +114,37 @@ export async function streamMessage(
     if (!dataText || dataText === '[DONE]') return
 
     try {
-      const json = JSON.parse(dataText) as Partial<StreamCompleteEvent> & { content?: unknown }
+      const json = JSON.parse(dataText) as {
+        type?: string
+        content?: unknown
+        sessionId?: unknown
+        sessionName?: unknown
+        userId?: unknown
+        model?: unknown
+        status?: unknown
+      }
       if (json.type === 'complete' || json.type === 'error') {
         onComplete?.(json as StreamCompleteEvent)
+      } else if (json.type === 'session' && typeof json.sessionId === 'number') {
+        onSession?.({
+          type: 'session',
+          sessionId: json.sessionId,
+          sessionName: typeof json.sessionName === 'string' ? json.sessionName : undefined,
+          userId: typeof json.userId === 'string' ? json.userId : undefined,
+          model: typeof json.model === 'string' || json.model === null ? json.model : undefined,
+          status: typeof json.status === 'string' ? json.status : undefined,
+        })
+      } else if (
+        (json.type === 'content' || json.type === 'reasoning')
+        && typeof json.content === 'string'
+      ) {
+        onChunk({ type: json.type, content: json.content })
       } else if (typeof json.content === 'string') {
-        onChunk(json.content)
+        onChunk({ type: 'content', content: json.content })
       }
     } catch {
       // Text chunks are not JSON; forward them immediately.
-      onChunk(dataText)
+      onChunk({ type: 'content', content: dataText })
     }
   }
 

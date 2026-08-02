@@ -41,6 +41,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AgentService {
 
+    private static final String THINKING_PREFIX = "[思考] ";
+
     private final LlmClientFactory llmClientFactory;
     private final MemoryManager memoryManager;
     private final ContextManager contextManager;
@@ -243,7 +245,13 @@ public class AgentService {
             // thread so each emitted token can be flushed as it arrives.
             contentFlux = client.chatStream(param)
                     .subscribeOn(Schedulers.boundedElastic())
-                    .doOnNext(streamContent::append)
+                    // The OpenAI-compatible client prefixes reasoning chunks
+                    // for transport. Keep those out of memory/context history.
+                    .doOnNext(chunk -> {
+                        if (!chunk.startsWith(THINKING_PREFIX)) {
+                            streamContent.append(chunk);
+                        }
+                    })
                     .doOnComplete(() -> {
                         String full = streamContent.toString();
                         if (!full.isEmpty()) {
