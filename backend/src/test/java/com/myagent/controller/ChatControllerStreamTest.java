@@ -8,8 +8,13 @@ import com.myagent.service.AgentService;
 import com.myagent.service.ChatService;
 import com.myagent.service.StreamContext;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 import reactor.core.publisher.Flux;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -44,7 +49,16 @@ class ChatControllerStreamTest {
         ChatRequest request = new ChatRequest();
         request.setMessage("Hello");
 
-        List<String> events = controller.sendMessageStream(request).collectList().block();
+        // 手动 SSE 输出：每个事件形如 data:{json}\n\n
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        StreamingResponseBody body = controller.sendMessageStream(
+                request, new MockHttpServletResponse());
+        body.writeTo(out);
+
+        List<String> events = Arrays.stream(out.toString(StandardCharsets.UTF_8).split("\n\n"))
+                .map(line -> line.startsWith("data:") ? line.substring(5).trim() : "")
+                .filter(s -> !s.isEmpty())
+                .toList();
 
         assertThat(events).hasSize(4);
         assertThat(eventAt(events, 0)).containsEntry("type", "session");

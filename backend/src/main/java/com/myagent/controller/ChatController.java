@@ -10,17 +10,26 @@ import com.myagent.service.AgentService;
 import com.myagent.service.ChatService;
 import com.myagent.service.StreamContext;
 import com.myagent.service.ToolCallingService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
+import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
+import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 对话控制器
@@ -78,15 +87,17 @@ public class ChatController {
     }
 
     /**
-     * 发送流式对话 (SSE) — v0.2 真流式重构
+     * 发送流式对话 (SSE)
      *
-     * 简单对话场景：LLM token 级实时流式输出到前端
-     * 工具调用场景：退回同步编排 + 按句拆分模拟流式
+     * 手动流式写出：每个 SSE 事件单次 write + flush，避免 Spring SSE writer
+     * 将事件拆成 data:/json/\r\n\r\n 多段 write，经 nginx/TCP 转发时可能分帧，
+     * 导致客户端标准 SSE 解析丢失事件。
      *
-     * SSE 事件序列：session → 多个 reasoning/content JSON 块 → 完成事件
+     * SSE 事件序列：session → [tool_call/status/tool_result/reasoning/content]* → complete
      */
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<String> sendMessageStream(@RequestBody ChatRequest request) {
+    public StreamingResponseBody sendMessageStream(@RequestBody ChatRequest request,
+                                                   HttpServletResponse response) {
         log.info("Stream chat request: session={}, msg: {}",
                 request.getSessionId(),
                 request.getMessage().substring(0, Math.min(50, request.getMessage().length())));
@@ -142,7 +153,9 @@ public class ChatController {
 
         // The client needs the id before the first LLM token so a newly
         // created conversation can appear in the sidebar immediately.
-        return Flux.concat(Mono.just(buildSessionEvent(finalSessionId, finalCreatedSession)), contentEvents)
+        Flux<String> eventFlux = Flux.concat(
+                        Mono.just(buildSessionEvent(finalSessionId, finalCreatedSession)),
+                        contentEvents)
                 .concatWith(Mono.fromCallable(() -> buildCompleteEvent(
                         finalSessionId, intentType, confidence, taskPlan, fullContent.toString())))
                 .onErrorResume(e -> {
@@ -152,6 +165,50 @@ public class ChatController {
                     String errorJson = buildErrorEvent(finalSessionId, e.getMessage(), accumulatedContent);
                     return Flux.just(errorJson);
                 });
+
+        // 响应头：SSE + 禁止代理缓冲
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache");
+        response.setHeader("Connection", "keep-alive");
+        response.setHeader("X-Accel-Buffering", "no");
+
+        return outputStream -> {
+            Writer writer = new OutputStreamWriter(outputStream, StandardCharsets.UTF_8);
+            CountDownLatch latch = new CountDownLatch(1);
+            AtomicReference<Disposable> subscription = new AtomicReference<>();
+            subscription.set(eventFlux.subscribe(
+                    event -> {
+                        try {
+                            // 单次 write 完整事件：data:{json}\n\n，保证客户端/代理不做分帧解析
+                            writer.write("data:");
+                            writer.write(event);
+                            writer.write("\n\n");
+                            writer.flush();
+                        } catch (IOException e) {
+                            // 客户端断开：取消订阅，停止生产并释放连接
+                            log.debug("SSE client disconnected: {}", e.getMessage());
+                            Disposable d = subscription.get();
+                            if (d != null && !d.isDisposed()) {
+                                d.dispose();
+                            }
+                            latch.countDown();
+                        }
+                    },
+                    error -> {
+                        log.error("SSE stream error: {}", error.getMessage());
+                        latch.countDown();
+                    },
+                    latch::countDown));
+            try {
+                latch.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                Disposable d = subscription.get();
+                if (d != null && !d.isDisposed()) {
+                    d.dispose();
+                }
+            }
+        };
     }
 
     private String buildSessionEvent(Long sessionId, ChatSession createdSession) {
