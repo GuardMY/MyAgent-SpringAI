@@ -9,6 +9,7 @@ import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
@@ -54,7 +55,13 @@ public class OpenAiLlmClient extends BaseLlmClient {
                 ? "/chat/completions"
                 : "/v1/chat/completions"));
         String apiKey = config != null ? config.getApiKey() : "";
+        // 显式连接/读取超时：避免 LLM API 无响应时请求无限挂起（流式读取不受 readTimeout 影响，
+        // 因为每次 read 都有数据到达；首 token 延迟上限由 readTimeout 控制）
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(15_000);
+        requestFactory.setReadTimeout(120_000);
         this.restClient = restClientBuilder
+                .requestFactory(requestFactory)
                 .baseUrl(baseUrl)
                 .defaultHeader("Authorization", "Bearer " + apiKey)
                 .defaultHeader("Content-Type", "application/json")
@@ -101,8 +108,16 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                 Map<Integer, Map<String, Object>> toolCallsAcc = new TreeMap<>();
                                 String line;
                                 while ((line = reader.readLine()) != null) {
-                                    if (line.startsWith("data: ")) {
-                                        String data = line.substring(6).trim();
+                                    // 客户端已取消（前端断开/中断）：停止读取并释放连接
+                                    if (sink.isCancelled()) {
+                                        log.debug("OpenAI stream cancelled by downstream");
+                                        break;
+                                    }
+                                    if (line.startsWith("data:")) {
+                                        String data = line.startsWith("data: ")
+                                                ? line.substring(6)
+                                                : line.substring(5);
+                                        data = data.trim();
                                         if ("[DONE]".equals(data)) {
                                             log.debug("OpenAI stream finished (received [DONE])");
                                             break;

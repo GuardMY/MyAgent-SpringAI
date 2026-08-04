@@ -418,7 +418,10 @@ public class ToolCallingService {
 
                     log.info("ToolCallingService stream: {} executed (success={}, duration={}ms)",
                             tc.getName(), toolResult.success(), toolDuration);
-                    if (!toolResult.success()) {
+                    if (toolResult.success()) {
+                        // 工具成功后重置失败计数（"连续失败"而非"累计失败"）
+                        failedTools.set(0);
+                    } else {
                         failedTools.incrementAndGet();
                     }
                     return Flux.just(EVENT_PREFIX + buildToolResultJson(
