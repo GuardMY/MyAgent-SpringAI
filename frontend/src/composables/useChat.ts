@@ -11,6 +11,7 @@ import {
   type ToolCallInfo,
 } from '@/api/chat'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { ElMessage } from 'element-plus'
 import { useStreamThrottle } from '@/composables/useStreamThrottle'
 
@@ -81,12 +82,12 @@ export function useChat() {
     (text) => { chatStore.setStreamingContent(renderMarkdown(text)) }
   )
 
-  // 渲染 Markdown
+  // 渲染 Markdown（经 DOMPurify 清洗，防止 LLM 输出中的恶意 HTML 注入）
   function renderMarkdown(text: string): string {
     if (!text) return ''
     try {
       const result = marked.parse(text, { async: false }) as string
-      return result || ''
+      return DOMPurify.sanitize(result) || ''
     } catch {
       return text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
     }

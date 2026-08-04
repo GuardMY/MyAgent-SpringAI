@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { marked } from 'marked'
+import DOMPurify from 'dompurify'
 import { UserFilled, Cpu, Refresh } from '@element-plus/icons-vue'
 import TokenUsage from '@/components/agent/TokenUsage.vue'
 import { useChatStore } from '@/stores/chat'
@@ -35,7 +36,8 @@ const renderedContent = computed(() => {
   if (!props.content) return ''
   try {
     const result = marked.parse(props.content, { async: false }) as string
-    return result || ''
+    // DOMPurify 清洗：LLM 输出经 v-html 渲染，必须过滤恶意 HTML/脚本
+    return DOMPurify.sanitize(result) || ''
   } catch {
     // 渲染失败时返回转义后的原始文本
     return props.content.replace(/</g, '&lt;').replace(/>/g, '&gt;')
