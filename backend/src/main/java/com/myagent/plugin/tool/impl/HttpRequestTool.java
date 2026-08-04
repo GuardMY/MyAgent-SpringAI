@@ -4,6 +4,7 @@ import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
@@ -40,6 +41,11 @@ public class HttpRequestTool implements ToolExecutor {
 
     public HttpRequestTool() {
         this.restTemplate = new RestTemplate();
+        // 显式超时：避免外部 URL 无响应时挂起工具编排
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10_000);
+        factory.setReadTimeout(10_000);
+        this.restTemplate.setRequestFactory(factory);
     }
 
     @Override

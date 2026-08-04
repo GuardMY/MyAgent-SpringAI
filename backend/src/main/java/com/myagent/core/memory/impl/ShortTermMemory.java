@@ -2,6 +2,8 @@ package com.myagent.core.memory.impl;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.myagent.common.util.TokenUtil;
 import com.myagent.config.MemoryConfig;
 import com.myagent.core.memory.BaseMemory;
@@ -35,7 +37,10 @@ public class ShortTermMemory implements BaseMemory {
                            MemoryConfig memoryConfig) {
         this.redisTemplate = redisTemplate;
         this.memoryConfig = memoryConfig;
-        this.objectMapper = new ObjectMapper();
+        // MemoryEntry 含 LocalDateTime 字段，必须注册 JavaTimeModule 否则序列化失败导致记忆丢失
+        this.objectMapper = new ObjectMapper()
+                .registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     @Override

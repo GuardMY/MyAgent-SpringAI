@@ -9,6 +9,7 @@ import com.myagent.dao.entity.ChatSession;
 import com.myagent.service.AgentService;
 import com.myagent.service.ChatService;
 import com.myagent.service.StreamContext;
+import com.myagent.service.ToolCallingService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -119,8 +120,15 @@ public class ChatController {
 
         Flux<String> contentEvents = ctx.getContentFlux()
                 .map(chunk -> {
+                    if (log.isDebugEnabled()) {
+                        log.debug("SSE emit: {}", chunk.length() > 60 ? chunk.substring(0, 60) + "..." : chunk);
+                    }
                     if (chunk.startsWith(THINKING_PREFIX)) {
                         return buildChunkEvent("reasoning", chunk.substring(THINKING_PREFIX.length()));
+                    }
+                    if (chunk.startsWith(ToolCallingService.EVENT_PREFIX)) {
+                        // tool_call / tool_result / status 事件：JSON 已由 ToolCallingService 构造，直接透传
+                        return chunk.substring(ToolCallingService.EVENT_PREFIX.length());
                     }
                     fullContent.append(chunk);
                     return buildChunkEvent("content", chunk);

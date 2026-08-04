@@ -51,6 +51,35 @@ export interface StreamSessionEvent {
   status?: string
 }
 
+/** 工具调用开始事件（后端在 LLM 决定调用工具时推送） */
+export interface ToolCallEvent {
+  type: 'tool_call'
+  round: number
+  name: string
+  arguments?: unknown
+}
+
+/** 工具执行结果事件 */
+export interface ToolResultEvent {
+  type: 'tool_result'
+  round: number
+  name: string
+  success: boolean
+  durationMs?: number
+  result?: string
+}
+
+export type ToolEvent = ToolCallEvent | ToolResultEvent
+
+/** 工具调用记录（随消息持久化展示） */
+export interface ToolCallInfo {
+  toolName: string
+  arguments?: string
+  success: boolean
+  durationMs: number
+  round?: number
+}
+
 export interface ChatSession {
   id: number
   sessionName: string
@@ -71,6 +100,7 @@ export interface ChatMessage {
   intentConfidence?: number
   tokenUsage?: TokenUsage
   taskPlan?: any
+  toolCalls?: ToolCallInfo[]
   createTime: string
 }
 
@@ -92,7 +122,9 @@ export async function streamMessage(
   onChunk: (chunk: StreamChunkEvent) => void,
   onComplete?: (response: StreamCompleteEvent) => void,
   onSession?: (session: StreamSessionEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onToolEvent?: (event: ToolEvent) => void,
+  onStatus?: (message: string) => void
 ): Promise<AbortController> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), STREAM_TIMEOUT)
@@ -122,6 +154,12 @@ export async function streamMessage(
         userId?: unknown
         model?: unknown
         status?: unknown
+        round?: unknown
+        name?: unknown
+        arguments?: unknown
+        success?: unknown
+        durationMs?: unknown
+        result?: unknown
       }
       if (json.type === 'complete' || json.type === 'error') {
         onComplete?.(json as StreamCompleteEvent)
@@ -134,6 +172,24 @@ export async function streamMessage(
           model: typeof json.model === 'string' || json.model === null ? json.model : undefined,
           status: typeof json.status === 'string' ? json.status : undefined,
         })
+      } else if (json.type === 'tool_call') {
+        onToolEvent?.({
+          type: 'tool_call',
+          round: typeof json.round === 'number' ? json.round : 0,
+          name: typeof json.name === 'string' ? json.name : 'unknown',
+          arguments: json.arguments,
+        })
+      } else if (json.type === 'tool_result') {
+        onToolEvent?.({
+          type: 'tool_result',
+          round: typeof json.round === 'number' ? json.round : 0,
+          name: typeof json.name === 'string' ? json.name : 'unknown',
+          success: json.success !== false,
+          durationMs: typeof json.durationMs === 'number' ? json.durationMs : undefined,
+          result: typeof json.result === 'string' ? json.result : undefined,
+        })
+      } else if (json.type === 'status' && typeof json.content === 'string') {
+        onStatus?.(json.content)
       } else if (
         (json.type === 'content' || json.type === 'reasoning')
         && typeof json.content === 'string'

@@ -178,7 +178,7 @@ myagent:
       api-key: ${WEB_SEARCH_API_KEY:}
       base-url: https://api.search.brave.com/res/v1/web/search
       max-results: 10
-      timeout: 15000
+      timeout: 6000
       safe-search: true
 
     # ── Code Executor (对标 ChatGPT Code Interpreter) ──

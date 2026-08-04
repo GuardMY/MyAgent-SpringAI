@@ -8,6 +8,7 @@ import com.myagent.plugin.tool.ToolExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
@@ -33,6 +34,13 @@ public class WebSearchTool implements ToolExecutor {
     public WebSearchTool(WebSearchConfig config) {
         this.config = config;
         this.restTemplate = new RestTemplate();
+        // 必须显式设置连接/读取超时：RestTemplate 默认无限等待，
+        // 外部搜索 API 无响应时会导致整个工具编排挂起、前端长时间无反馈
+        int timeoutMs = config.getTimeout() > 0 ? config.getTimeout() : 6000;
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(timeoutMs);
+        factory.setReadTimeout(timeoutMs);
+        this.restTemplate.setRequestFactory(factory);
         this.objectMapper = new ObjectMapper();
     }
 
@@ -67,7 +75,9 @@ public class WebSearchTool implements ToolExecutor {
 
         } catch (Exception e) {
             log.error("WebSearch failed: query='{}'", query, e);
-            return ToolResult.fail("搜索失败: " + e.getMessage(),
+            // 提示 LLM 该服务不可用，避免反复重试同一工具造成长时间等待
+            return ToolResult.fail("搜索服务不可用（连接超时/失败）: " + e.getMessage()
+                    + "。请勿再次尝试调用 web_search 工具；如需实时信息可改用 http_request 工具，或直接告知用户无法获取。",
                     System.currentTimeMillis() - start);
         }
     }

@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import {
   sendMessage,
@@ -7,9 +7,12 @@ import {
   getSessionMessages,
   type ChatResponse,
   type StreamCompleteEvent,
+  type ToolEvent,
+  type ToolCallInfo,
 } from '@/api/chat'
 import { marked } from 'marked'
 import { ElMessage } from 'element-plus'
+import { useStreamThrottle } from '@/composables/useStreamThrottle'
 
 /** 重试最大次数 */
 const MAX_RETRY = 2
@@ -17,9 +20,32 @@ const MAX_RETRY = 2
 /** 推理/思考内容前缀标记 */
 const THINKING_PREFIX = '[思考] '
 
-// ChatPanel and ChatView each call useChat(). Keep transient reasoning output
-// shared so both components render the same active stream.
+/** 工具调用日志项（流式过程中实时展示） */
+export interface ToolLogItem {
+  id: number
+  round: number
+  name: string
+  arguments?: unknown
+  status: 'running' | 'success' | 'error'
+  durationMs?: number
+  result?: string
+}
+
+/** 工具日志自增 ID */
+let toolLogSeq = 0
+
+// ChatPanel and ChatView each call useChat(). Keep transient state shared so both
+// components render the same active stream.
 const sharedReasoningContent = ref('')
+/** 是否已进入正文输出阶段（共享状态，跨组件实例） */
+const sharedHasContentStarted = ref(false)
+/** 推理/正文节流器（共享实例，确保 feed 和 watch 操作同一对象） */
+const sharedReasoningThrottle = useStreamThrottle()
+const sharedContentThrottle = useStreamThrottle()
+/** 当前流式请求的工具调用日志（共享状态，跨组件实例） */
+const sharedToolLogs = ref<ToolLogItem[]>([])
+/** 当前工具执行状态提示（如"正在调用工具 web_search ..."） */
+const sharedToolStatus = ref('')
 
 // Ignore stale history responses after a quick session switch.
 let messageLoadRequest = 0
@@ -30,8 +56,30 @@ export function useChat() {
   const streamingOutput = ref('')
   /** 流式推理内容（DeepSeek-R1 等模型的思考过程） */
   const reasoningContent = sharedReasoningContent
+  /** 是否已进入正文输出阶段 */
+  const hasContentStarted = sharedHasContentStarted
+  /** 当前流式请求的工具调用日志 */
+  const toolLogs = sharedToolLogs
+  /** 当前工具执行状态提示 */
+  const toolStatus = sharedToolStatus
   /** 当前重试计数 */
   const retryCount = ref(0)
+
+  // ========== 节流展示实例（共享单例） ==========
+  const reasoningThrottle = sharedReasoningThrottle
+  const contentThrottle = sharedContentThrottle
+
+  // 将节流后的推理文本同步到共享 ref
+  watch(
+    () => reasoningThrottle.displayText.value,
+    (text) => { reasoningContent.value = text }
+  )
+
+  // 将节流后的正文渲染为 Markdown 并写入 store
+  watch(
+    () => contentThrottle.displayText.value,
+    (text) => { chatStore.setStreamingContent(renderMarkdown(text)) }
+  )
 
   // 渲染 Markdown
   function renderMarkdown(text: string): string {
@@ -61,7 +109,8 @@ export function useChat() {
     intentType: string,
     tokenUsage: ChatResponse['tokenUsage'],
     intentConfidence?: number,
-    taskPlan?: any
+    taskPlan?: any,
+    toolCalls?: ToolCallInfo[]
   ) {
     return {
       id,
@@ -74,12 +123,52 @@ export function useChat() {
       tokenUsage: tokenUsage || null,
       intentConfidence,
       taskPlan: taskPlan || null,
+      toolCalls: toolCalls && toolCalls.length ? toolCalls : null,
     } as any
   }
 
   /** 构建错误消息 */
   function buildErrorMessage(id: number, sessionId: number, errorText: string) {
     return buildAssistantMessage(id, sessionId, errorText, '', undefined)
+  }
+
+  /** 将当前工具日志汇总为消息级工具调用记录 */
+  function collectToolCalls(): ToolCallInfo[] | undefined {
+    const list = sharedToolLogs.value
+      .filter(log => log.status !== 'running')
+      .map(log => ({
+        toolName: log.name,
+        arguments: log.arguments !== undefined ? JSON.stringify(log.arguments) : undefined,
+        success: log.status === 'success',
+        durationMs: log.durationMs || 0,
+        round: log.round,
+      }))
+    return list.length ? list : undefined
+  }
+
+  /** 处理流式工具事件 */
+  function handleToolEvent(event: ToolEvent) {
+    if (event.type === 'tool_call') {
+      sharedToolLogs.value.push({
+        id: ++toolLogSeq,
+        round: event.round,
+        name: event.name,
+        arguments: event.arguments,
+        status: 'running',
+      })
+      sharedToolStatus.value = `正在调用工具 ${event.name} ...`
+    } else {
+      // tool_result：更新对应（最后一个 running 且同名同轮次）的日志项
+      const target = [...sharedToolLogs.value].reverse().find(log => (
+        log.status === 'running' && log.name === event.name && log.round === event.round
+      ))
+      if (target) {
+        target.status = event.success ? 'success' : 'error'
+        target.durationMs = event.durationMs
+        target.result = event.result
+      }
+      sharedToolStatus.value = ''
+    }
   }
 
   // 发送消息 (同步)
@@ -189,6 +278,14 @@ export function useChat() {
     chatStore.setIsStreaming(true)
     chatStore.setStreamingContent('')
     reasoningContent.value = ''
+    hasContentStarted.value = false
+    // 清空上一轮工具日志
+    sharedToolLogs.value = []
+    sharedToolStatus.value = ''
+
+    // 重置节流器
+    reasoningThrottle.reset()
+    contentThrottle.reset()
 
     // AI 消息ID（重试时复用之前的ID）
     const retryTarget = isRetry
@@ -231,12 +328,16 @@ export function useChat() {
             const reasoning = chunk.type === 'reasoning'
               ? chunk.content
               : chunk.content.substring(THINKING_PREFIX.length)
-            reasoningContent.value += reasoning
+            reasoningThrottle.feed(reasoning)
             return // 推理内容不展示在主内容区
           }
+          // 正文内容：首次到达时标记阶段切换
+          if (!hasContentStarted.value) {
+            hasContentStarted.value = true
+          }
           fullContent += chunk.content
-          // 流式输出时实时渲染 Markdown
-          chatStore.setStreamingContent(renderMarkdown(fullContent))
+          // 正文通过节流器展示（全速累积到 fullContent，节流渲染）
+          contentThrottle.feed(chunk.content)
         },
         (response: StreamCompleteEvent) => {
           if (response.sessionId && !sessionId) {
@@ -276,7 +377,11 @@ export function useChat() {
             chatStore.setCurrentSession(sessionId)
           }
         },
-        userAbortController.signal
+        userAbortController.signal,
+        // 工具调用事件（tool_call / tool_result）
+        (event) => handleToolEvent(event),
+        // 工具执行状态提示
+        (message) => { sharedToolStatus.value = message }
       )
 
       // 保存流式渲染内容作为第三级兜底（在清除前）
@@ -295,8 +400,16 @@ export function useChat() {
       const streamedContent = chatStore.streamingContent
 
       // 流式完成后，替换为完整消息
+      reasoningThrottle.flush()
+      contentThrottle.flush()
       chatStore.setStreamingContent('')
       chatStore.setIsStreaming(false)
+      reasoningContent.value = ''
+      hasContentStarted.value = false
+      // 汇总工具调用记录（随消息持久化），清空流式日志
+      const toolCalls = collectToolCalls()
+      sharedToolLogs.value = []
+      sharedToolStatus.value = ''
 
       // 优先使用累积的 chunks，兜底使用完成事件中的 content，最后使用流式渲染内容
       const finalContent = fullContent
@@ -313,7 +426,8 @@ export function useChat() {
           completeMeta.value.intentType,
           completeMeta.value.tokenUsage,
           completeMeta.value.intentConfidence,
-          completeMeta.value.taskPlan
+          completeMeta.value.taskPlan,
+          toolCalls
         ))
       } else {
         chatStore.addMessage(buildAssistantMessage(
@@ -323,7 +437,8 @@ export function useChat() {
           completeMeta.value.intentType,
           completeMeta.value.tokenUsage,
           completeMeta.value.intentConfidence,
-          completeMeta.value.taskPlan
+          completeMeta.value.taskPlan,
+          toolCalls
         ))
       }
 
@@ -343,9 +458,16 @@ export function useChat() {
       retryCount.value = 0
     } catch (error: any) {
       // 在清除之前先保存当前已接收的流式内容（用于用户中断场景）
+      reasoningThrottle.flush()
+      contentThrottle.flush()
       const partialStreamContent = error?.partialContent || chatStore.streamingContent
       chatStore.setStreamingContent('')
       chatStore.setIsStreaming(false)
+      reasoningContent.value = ''
+      hasContentStarted.value = false
+      // 中断/失败时丢弃未完成的工具日志
+      sharedToolLogs.value = []
+      sharedToolStatus.value = ''
 
       const sessionId = error?.sessionId || chatStore.currentSessionId || requestSessionId || 0
       const isAbort = error?.name === 'AbortError'
@@ -474,6 +596,9 @@ export function useChat() {
     inputMessage,
     streamingOutput,
     reasoningContent,
+    hasContentStarted,
+    toolLogs,
+    toolStatus,
     streamMode,
     send,
     sendStream,

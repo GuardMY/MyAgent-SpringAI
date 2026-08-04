@@ -6,6 +6,7 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import com.myagent.core.llm.LlmResponse.ToolCall;
+import com.myagent.core.llm.impl.OpenAiLlmClient;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import com.myagent.plugin.tool.ToolRegistry;
@@ -14,8 +15,10 @@ import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
 
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 /**
@@ -42,8 +45,17 @@ public class ToolCallingService {
     /** 工具调用最大轮次 (防止无限循环) */
     private static final int MAX_TOOL_ROUNDS = 10;
 
+    /** 连续工具失败上限：超过后跳过工具直接回答（避免外部服务不可用时反复重试） */
+    private static final int MAX_CONSECUTIVE_TOOL_FAILURES = 3;
+
     /** 每轮 LLM 调用的最大 Token */
     private static final int PER_ROUND_MAX_TOKENS = 4096;
+
+    /** 流式事件前缀：内部传输标记，ChatController 识别后转为对应 SSE 事件类型 */
+    public static final String EVENT_PREFIX = "[EVENT]";
+
+    /** 推理内容前缀（与 AgentService/OpenAiLlmClient 保持一致） */
+    private static final String THINKING_PREFIX = "[思考] ";
 
     /**
      * 工具调用编排结果
@@ -266,6 +278,256 @@ public class ToolCallingService {
                 .errorMessage("Max tool calling rounds exceeded")
                 .build();
     }
+
+    /**
+     * 执行带工具调用的对话 (流式版) — v0.4 真流式编排（Flux 组合，无嵌套订阅）
+     *
+     * 结构：决策轮使用 chatSync 快速获取工具调用决策（工具轮次通常无正文输出）；
+     * 最终回答轮使用 chatStream 单层流式（与普通对话路径一致，保证 token 级即时推送）。
+     *
+     * 每一轮工具执行前推送 tool_call/status 事件，完成后推送 tool_result 事件，
+     * 前端全程有反馈，不会出现“编排期间长时间空白”。
+     *
+     * 输出事件流（字符串）：
+     * - "[思考] xxx"                    → 推理内容（透传给前端 reasoning 事件）
+     * - 纯文本块                         → 最终回答增量（透传给前端 content 事件）
+     * - "[EVENT]{json}" type=tool_call  → 工具调用开始（名称+参数）
+     * - "[EVENT]{json}" type=status     → 执行状态提示
+     * - "[EVENT]{json}" type=tool_result→ 工具执行结果（成功/失败/耗时/结果摘要）
+     *
+     * @return 流式事件 Flux
+     */
+    public Flux<String> executeWithToolsStream(
+            BaseLlmClient client,
+            String model,
+            String systemPrompt,
+            String userMessage,
+            List<Map<String, String>> history) {
+
+        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions();
+        if (toolDefinitions.isEmpty()) {
+            return Flux.just("抱歉，当前没有可用工具。");
+        }
+        log.info("ToolCallingService stream: {} tools available for agent use",
+                toolDefinitions.size());
+
+        // 构建消息列表 (可变的，每轮追加工具结果)
+        List<Map<String, String>> conversation = new ArrayList<>();
+        if (history != null) {
+            conversation.addAll(history);
+        }
+        conversation.add(Map.of("role", "user", "content", userMessage));
+
+        // 连续工具失败计数：失败过多时跳过工具直接回答，避免长时间无意义重试
+        AtomicInteger failedTools = new AtomicInteger(0);
+        return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools);
+    }
+
+    /**
+     * 执行一轮工具调用循环（Flux 组合驱动，每轮异步衔接）
+     */
+    private Flux<String> runToolRound(BaseLlmClient client, String model, String systemPrompt,
+                                      List<Map<String, String>> conversation, int round,
+                                      List<Map<String, Object>> toolDefinitions,
+                                      AtomicInteger failedTools) {
+        if (round >= MAX_TOOL_ROUNDS) {
+            log.warn("Tool stream: max rounds {} reached", MAX_TOOL_ROUNDS);
+            return Flux.just("已达到最大工具调用轮次 (" + MAX_TOOL_ROUNDS + ")，请简化问题后重试。");
+        }
+
+        // 工具连续失败过多：跳过工具调用，直接让 LLM 基于已有上下文流式回答
+        if (failedTools.get() >= MAX_CONSECUTIVE_TOOL_FAILURES) {
+            log.info("Tool stream: {} consecutive tool failures, skipping tools and answering directly",
+                    failedTools.get());
+            return finalAnswerFlux(client, model, systemPrompt, conversation);
+        }
+
+        // ── 决策轮：同步调用快速获取工具调用决策 ────────────────
+        LlmParam param = LlmParam.builder()
+                .model(model != null && !model.isBlank() ? model : client.getModelName())
+                .systemPrompt(systemPrompt)
+                .messages(new ArrayList<>(conversation))
+                .tools(toolDefinitions)
+                .toolChoice("auto")
+                .temperature(0.7)
+                .maxTokens(PER_ROUND_MAX_TOKENS)
+                .build();
+
+        LlmResponse response = client.chatSync(param);
+
+        if (!response.isSuccess()) {
+            return Flux.just("抱歉，调用模型失败: " + response.getErrorMessage());
+        }
+
+        // ── LLM 要求调用工具 ────────────────────
+        if (response.hasToolCalls()) {
+            log.info("ToolCallingService stream round {}: {} tool calls requested",
+                    round + 1, response.getToolCalls().size());
+
+            // 记录 assistant 的工具调用消息
+            Map<String, String> assistantMsg = new HashMap<>();
+            assistantMsg.put("role", "assistant");
+            assistantMsg.put("content", response.getContent() != null ? response.getContent() : "");
+            try {
+                assistantMsg.put("tool_calls", objectMapper.writeValueAsString(response.getToolCalls().stream()
+                        .map(tc -> Map.of(
+                                "id", tc.getId(),
+                                "type", "function",
+                                "function", Map.of(
+                                        "name", tc.getName(),
+                                        "arguments", tc.getArguments()
+                                )
+                        ))
+                        .collect(Collectors.toList())
+                ));
+            } catch (JsonProcessingException e) {
+                log.error("Failed to serialize tool_calls", e);
+            }
+            conversation.add(assistantMsg);
+
+            // 工具事件序列：先发 tool_call/status（工具执行前），
+            // 工具执行（defer 中阻塞）完成后发 tool_result，
+            // 再异步衔接下一轮 —— 全部为 Flux 组合，无嵌套订阅
+            Flux<String> roundFlux = Flux.empty();
+            for (LlmResponse.ToolCall tc : response.getToolCalls()) {
+                String tcJson = EVENT_PREFIX + buildToolCallJson(tc, round + 1);
+                String statusJson = EVENT_PREFIX + buildStatusJson("正在调用工具 " + tc.getName() + " ...");
+                Flux<String> execAndResult = Flux.defer(() -> {
+                    long toolStart = System.currentTimeMillis();
+                    Map<String, Object> args = parseToolArguments(tc.getArguments());
+                    ToolExecutor.ToolResult toolResult;
+                    try {
+                        toolResult = toolRegistry.executeTool(tc.getName(), args);
+                    } catch (Exception e) {
+                        log.error("Tool execution threw: {}", tc.getName(), e);
+                        toolResult = new ToolExecutor.ToolResult(
+                                false, null, "工具执行异常: " + e.getMessage(),
+                                System.currentTimeMillis() - toolStart);
+                    }
+                    long toolDuration = System.currentTimeMillis() - toolStart;
+
+                    // 记录 tool 结果消息（下一轮对话上下文需要）
+                    Map<String, String> toolMsg = new HashMap<>();
+                    toolMsg.put("role", "tool");
+                    toolMsg.put("tool_call_id", tc.getId());
+                    toolMsg.put("name", tc.getName());
+                    toolMsg.put("content", toolResult.success()
+                            ? toolResult.content()
+                            : "Error: " + toolResult.errorMessage());
+                    conversation.add(toolMsg);
+
+                    log.info("ToolCallingService stream: {} executed (success={}, duration={}ms)",
+                            tc.getName(), toolResult.success(), toolDuration);
+                    if (!toolResult.success()) {
+                        failedTools.incrementAndGet();
+                    }
+                    return Flux.just(EVENT_PREFIX + buildToolResultJson(
+                            tc, toolResult, toolDuration, round + 1));
+                });
+                roundFlux = Flux.concat(roundFlux, Flux.just(tcJson, statusJson), execAndResult);
+            }
+
+            // 全部工具完成后，异步衔接下一轮（defer 延迟订阅，避免递归栈溢出）
+            return Flux.concat(roundFlux,
+                    Flux.defer(() -> runToolRound(client, model, systemPrompt,
+                            conversation, round + 1, toolDefinitions, failedTools)));
+        }
+
+        // ── 最终回答：真流式（不带 tools，单层 Flux 与普通对话路径一致）──
+        log.info("ToolCallingService stream round {}: final answer (streaming)", round + 1);
+        return finalAnswerFlux(client, model, systemPrompt, conversation);
+    }
+
+    /**
+     * 最终回答轮：不带 tools 的 chatStream 真流式（与普通对话路径一致，保证 token 级即时推送）
+     */
+    private Flux<String> finalAnswerFlux(BaseLlmClient client, String model, String systemPrompt,
+                                         List<Map<String, String>> conversation) {
+        LlmParam finalParam = LlmParam.builder()
+                .model(model != null && !model.isBlank() ? model : client.getModelName())
+                .systemPrompt(systemPrompt)
+                .messages(new ArrayList<>(conversation))
+                .temperature(0.7)
+                .maxTokens(PER_ROUND_MAX_TOKENS)
+                .build();
+        return client.chatStream(finalParam)
+                .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX));
+    }
+
+    /**
+     * 获取所有已启用且有执行器的工具定义（OpenAI function calling 格式）
+     */
+    private List<Map<String, Object>> enabledToolDefinitions() {
+        return toolRegistry.getAllTools().stream()
+                .filter(t -> toolRegistry.getExecutor(t.getName()) != null)
+                .map(this::toOpenAiToolFormat)
+                .collect(Collectors.toList());
+    }
+
+    private Map<String, Object> parseToolArguments(String argumentsJson) {
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> parsed = objectMapper.readValue(argumentsJson, Map.class);
+            return parsed;
+        } catch (JsonProcessingException e) {
+            return Map.of("raw", argumentsJson);
+        }
+    }
+
+    /** 构造 tool_call 事件 JSON */
+    private String buildToolCallJson(LlmResponse.ToolCall tc, int round) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("type", "tool_call");
+        data.put("round", round);
+        data.put("name", tc.getName());
+        Object args;
+        try {
+            args = objectMapper.readValue(tc.getArguments(), Object.class);
+        } catch (Exception e) {
+            args = tc.getArguments();
+        }
+        data.put("arguments", args);
+        return writeEventJson(data);
+    }
+
+    /** 构造 tool_result 事件 JSON */
+    private String buildToolResultJson(LlmResponse.ToolCall tc,
+                                       ToolExecutor.ToolResult result,
+                                       long durationMs, int round) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("type", "tool_result");
+        data.put("round", round);
+        data.put("name", tc.getName());
+        data.put("success", result.success());
+        data.put("durationMs", durationMs);
+        String resultText = result.success() ? result.content() : result.errorMessage();
+        data.put("result", truncateText(resultText, 2000));
+        return writeEventJson(data);
+    }
+
+    /** 构造 status 事件 JSON */
+    private String buildStatusJson(String message) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("type", "status");
+        data.put("content", message);
+        return writeEventJson(data);
+    }
+
+    private String writeEventJson(Map<String, Object> data) {
+        try {
+            return objectMapper.writeValueAsString(data);
+        } catch (JsonProcessingException e) {
+            log.warn("Failed to serialize stream event, using fallback", e);
+            return "{\"type\":\"status\",\"content\":\"工具调用进行中...\"}";
+        }
+    }
+
+    private String truncateText(String text, int maxLen) {
+        if (text == null) return "";
+        return text.length() <= maxLen ? text : text.substring(0, maxLen) + "...(截断)";
+    }
+
+
 
     /**
      * 将 ToolDefinition 转换为 OpenAI function-calling 格式

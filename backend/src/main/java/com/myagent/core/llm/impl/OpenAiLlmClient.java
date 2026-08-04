@@ -20,9 +20,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -31,6 +33,10 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 @Slf4j
 public class OpenAiLlmClient extends BaseLlmClient {
+
+    /** 流式 tool_calls 事件前缀（由 ToolCallingService 消费） */
+    public static final String TOOL_CALLS_PREFIX = "[TOOL_CALLS]";
+
 
     private final LlmConfig.ProviderConfig config;
     private final RestClient restClient;
@@ -91,6 +97,8 @@ public class OpenAiLlmClient extends BaseLlmClient {
                             }
                             try (BufferedReader reader = new BufferedReader(
                                     new InputStreamReader(clientResponse.getBody(), StandardCharsets.UTF_8))) {
+                                // 流式 tool_calls 增量累积 (OpenAI 兼容格式: 按 index 分片到达)
+                                Map<Integer, Map<String, Object>> toolCallsAcc = new TreeMap<>();
                                 String line;
                                 while ((line = reader.readLine()) != null) {
                                     if (line.startsWith("data: ")) {
@@ -121,6 +129,34 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                                     if (content != null && !content.isEmpty()) {
                                                         sink.next(content);
                                                     }
+                                                    // tool_calls 增量累积 (OpenAI 兼容: id/name/arguments 分片到达)
+                                                    @SuppressWarnings("unchecked")
+                                                    List<Map<String, Object>> toolCallDeltas =
+                                                            (List<Map<String, Object>>) delta.get("tool_calls");
+                                                    if (toolCallDeltas != null) {
+                                                        for (Map<String, Object> tc : toolCallDeltas) {
+                                                            Number idxNum = (Number) tc.get("index");
+                                                            int index = idxNum != null ? idxNum.intValue() : 0;
+                                                            Map<String, Object> acc = toolCallsAcc.computeIfAbsent(
+                                                                    index, k -> new HashMap<>());
+                                                            if (tc.get("id") != null) {
+                                                                acc.put("id", tc.get("id"));
+                                                            }
+                                                            @SuppressWarnings("unchecked")
+                                                            Map<String, Object> fn = (Map<String, Object>) tc.get("function");
+                                                            if (fn != null) {
+                                                                if (fn.get("name") != null) {
+                                                                    acc.put("name", fn.get("name"));
+                                                                }
+                                                                if (fn.get("arguments") instanceof String argsChunk
+                                                                        && !argsChunk.isEmpty()) {
+                                                                    StringBuilder buf = (StringBuilder) acc.computeIfAbsent(
+                                                                            "arguments_buf", k -> new StringBuilder());
+                                                                    buf.append(argsChunk);
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                                 // 检查 finish_reason — 可能为 stop/length/tool_calls
                                                 String finishReason = (String) choices.get(0).get("finish_reason");
@@ -133,6 +169,21 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                                     data.length() > 80 ? data.substring(0, 80) + "..." : data);
                                         }
                                     }
+                                }
+                                // 流结束后，若有累积的工具调用，以专用前缀事件发出（由 ToolCallingService 解析）
+                                if (!toolCallsAcc.isEmpty()) {
+                                    List<Map<String, Object>> toolCalls = new ArrayList<>();
+                                    for (Map<String, Object> acc : toolCallsAcc.values()) {
+                                        Map<String, Object> fn = new LinkedHashMap<>();
+                                        fn.put("name", String.valueOf(acc.getOrDefault("name", "")));
+                                        fn.put("arguments", acc.getOrDefault("arguments_buf", "").toString());
+                                        Map<String, Object> call = new LinkedHashMap<>();
+                                        call.put("id", String.valueOf(acc.getOrDefault("id", "")));
+                                        call.put("type", "function");
+                                        call.put("function", fn);
+                                        toolCalls.add(call);
+                                    }
+                                    sink.next(TOOL_CALLS_PREFIX + objectMapper.writeValueAsString(toolCalls));
                                 }
                             } catch (Exception e) {
                                 log.error("Error reading OpenAI SSE stream", e);

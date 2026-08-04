@@ -1,0 +1,117 @@
+/**
+ * 流式输出节流组合式函数
+ *
+ * 将高速到达的文本块以可配置的速率逐步展示，避免前端渲染过于频繁，
+ * 同时模拟打字机效果，提升可读性。
+ *
+ * 使用方式：
+ *   const throttle = useStreamThrottle({ maxCharsPerSecond: 50 })
+ *   throttle.feed('Hello')
+ *   // throttle.displayText 会以每秒 50 字符的速度逐步增长
+ */
+
+import { ref, onUnmounted } from 'vue'
+
+/** 默认每秒最大字符数 */
+const DEFAULT_MAX_CHARS_PER_SECOND = 50
+
+/**
+ * 从环境变量读取速率配置（支持运行时覆盖）：
+ * VITE_STREAM_SPEED=80 → 每秒 80 字符
+ */
+export function getMaxCharsPerSecond(): number {
+  const envVal = import.meta.env.VITE_STREAM_SPEED
+  if (envVal) {
+    const parsed = parseInt(envVal, 10)
+    if (!isNaN(parsed) && parsed > 0) return parsed
+  }
+  return DEFAULT_MAX_CHARS_PER_SECOND
+}
+
+export interface StreamThrottleOptions {
+  /** 每秒最大字符数，默认从 VITE_STREAM_SPEED 读取，回退到 50 */
+  maxCharsPerSecond?: number
+}
+
+export function useStreamThrottle(options: StreamThrottleOptions = {}) {
+  const { maxCharsPerSecond = getMaxCharsPerSecond() } = options
+
+  /** 对外展示的文本（节流后） */
+  const displayText = ref('')
+
+  /** 是否正在节流展示中（还有未展示的缓冲内容） */
+  const isActive = ref(false)
+
+  /** 累积的原始文本缓冲区 */
+  let buffer = ''
+
+  /** 定时器句柄 */
+  let timer: ReturnType<typeof setInterval> | null = null
+
+  /** 每次 tick 释放的字符数 */
+  const tickMs = 50 // 每秒 20 次更新，视觉平滑
+  const charsPerTick = maxCharsPerSecond / (1000 / tickMs)
+
+  function startTimer(): void {
+    if (timer) return
+    isActive.value = true
+
+    timer = setInterval(() => {
+      // 已全部展示完毕
+      if (displayText.value.length >= buffer.length) {
+        stopTimer()
+        return
+      }
+
+      // 计算本次 tick 应展示到的位置
+      const targetLen = Math.min(
+        buffer.length,
+        displayText.value.length + Math.ceil(charsPerTick)
+      )
+
+      displayText.value = buffer.slice(0, targetLen)
+    }, tickMs)
+  }
+
+  function stopTimer(): void {
+    if (timer) {
+      clearInterval(timer)
+      timer = null
+    }
+    isActive.value = false
+  }
+
+  /**
+   * 喂入新的文本块（全速累积，节流展示）
+   */
+  function feed(text: string): void {
+    buffer += text
+    if (!timer) {
+      // displayText 已经从 0 追上 buffer 后 timer 会停止，
+      // 新文本到达时需要重启
+      startTimer()
+    }
+  }
+
+  /** 重置所有状态 */
+  function reset(): void {
+    stopTimer()
+    buffer = ''
+    displayText.value = ''
+  }
+
+  /** 立即展示全部缓冲内容 */
+  function flush(): void {
+    displayText.value = buffer
+    stopTimer()
+  }
+
+  /** 获取当前缓冲区的完整文本（未经节流） */
+  function getBuffer(): string {
+    return buffer
+  }
+
+  onUnmounted(() => stopTimer())
+
+  return { displayText, isActive, feed, reset, flush, getBuffer }
+}

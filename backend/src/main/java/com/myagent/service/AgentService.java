@@ -261,17 +261,33 @@ public class AgentService {
                     });
             log.info("Using true LLM streaming for session={}", sessionId);
         } else {
-            // ─── 工具调用模式：同步编排 + 按句拆分 ──────────────────
-            // processChat() 内部已处理记忆保存
-            log.info("Tool-calling mode in stream: falling back to sync processing");
-            ChatResponse response = processChat(sessionId, userId, message, model);
+            // ─── 工具调用模式：真流式编排 (v0.3) ──────────────────
+            // 不再回退到同步 processChat()；每一轮 LLM 调用 token 级流式输出，
+            // 工具执行前后推送 tool_call/status/tool_result 事件，前端全程有反馈
+            log.info("Tool-calling mode in stream: true streaming orchestration");
+            memoryManager.saveMessage(sessionId, "user", message);
 
-            if (response.getContent() == null) {
-                contentFlux = Flux.just("抱歉，处理请求时出现错误。");
-            } else {
-                String[] parts = response.getContent().split("(?<=[。！？.!?\\n])");
-                contentFlux = Flux.fromArray(parts).filter(s -> !s.isBlank());
-            }
+            List<Map<String, String>> messages = contextResult.getMessages().stream()
+                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
+                    .collect(Collectors.toList());
+
+            // 累积完整响应（仅正文），流式结束后写入记忆
+            StringBuilder streamContent = new StringBuilder();
+            contentFlux = toolCallingService.executeWithToolsStream(
+                            client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, messages)
+                    .subscribeOn(Schedulers.boundedElastic())
+                    .doOnNext(chunk -> {
+                        if (isPersistableContent(chunk)) {
+                            streamContent.append(chunk);
+                        }
+                    })
+                    .doOnComplete(() -> {
+                        String full = streamContent.toString();
+                        if (!full.isEmpty()) {
+                            memoryManager.saveMessage(sessionId, "assistant", full);
+                            log.debug("Memory saved for session={}, length={}", sessionId, full.length());
+                        }
+                    });
         }
 
         return new StreamContext(
@@ -284,11 +300,22 @@ public class AgentService {
     }
 
     /**
+     * 判断文本块是否可作为正文持久化到记忆
+     * 排除：推理内容、工具事件、流式工具调用决策
+     */
+    private boolean isPersistableContent(String chunk) {
+        if (chunk == null || chunk.isEmpty()) return false;
+        if (chunk.startsWith(THINKING_PREFIX)) return false;
+        if (chunk.startsWith(ToolCallingService.EVENT_PREFIX)) return false;
+        if (chunk.startsWith("[TOOL_CALLS]")) return false;
+        return true;
+    }
+
+    /**
      * 判断是否启用工具调用模式
      * TOOL_CALL 和 RAG_SEARCH 意图优先使用工具
      */
-    private boolean shouldUseTools(IntentResult intent) {
-        if (intent == null || !intent.isNeedTool()) return false;
+    private boolean shouldUseTools(IntentResult intent) {        if (intent == null || !intent.isNeedTool()) return false;
         return switch (intent.getIntentType()) {
             case TOOL_CALL, RAG_SEARCH -> true;
             case KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true; // 所有意图都可能受益于工具
