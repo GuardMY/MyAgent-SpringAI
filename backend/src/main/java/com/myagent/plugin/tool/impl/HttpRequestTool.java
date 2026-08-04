@@ -4,10 +4,12 @@ import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.InetAddress;
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 
@@ -31,23 +33,27 @@ public class HttpRequestTool implements ToolExecutor {
     private static final String NAME = "http_request";
     private static final int MAX_RESPONSE_SIZE = 50_000; // 50KB
 
-    /** 禁止访问的 IP 段（含云元数据服务 169.254.169.254 与 CGNAT/链路本地） */
-    private static final List<String> BLOCKED_HOSTS = List.of(
-            "localhost", "127.", "10.", "172.16.", "172.17.", "172.18.",
-            "172.19.", "172.20.", "172.21.", "172.22.", "172.23.",
-            "172.24.", "172.25.", "172.26.", "172.27.", "172.28.",
-            "172.29.", "172.30.", "172.31.", "192.168.", "0.0.0.0",
-            "169.254.", "100.64.", "metadata.google.internal",
-            "metadata", "instance-data"
-    );
+    /** 禁止访问的主机名前缀/域名（含云元数据服务主机名） */
+    private static final List<String> BLOCKED_HOST_NAMES = List.of(
+            "localhost", "metadata.google.internal", "instance-data");
+
+    /** 禁止访问的 IP 前缀（内网/链路本地/云元数据/CGNAT/回环，含 IPv6） */
+    private static final List<String> BLOCKED_IP_PREFIXES = List.of(
+            "127.", "10.", "172.16.", "172.17.", "172.18.", "172.19.",
+            "172.20.", "172.21.", "172.22.", "172.23.", "172.24.", "172.25.",
+            "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31.",
+            "192.168.", "0.", "169.254.", "100.64.", "::1", "0:0:0:0:0:0:0:1",
+            "fe80:", "fc00:", "fd00:");
 
     public HttpRequestTool() {
-        this.restTemplate = new RestTemplate();
-        // 显式超时：避免外部 URL 无响应时挂起工具编排
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(10_000);
-        factory.setReadTimeout(10_000);
-        this.restTemplate.setRequestFactory(factory);
+        // 显式超时 + 禁用重定向（SSRF 防护：黑名单只校验初始 URL，跟随 302 可绕过）
+        java.net.http.HttpClient httpClient = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(java.time.Duration.ofSeconds(10))
+                .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
+        factory.setReadTimeout(java.time.Duration.ofSeconds(10));
+        this.restTemplate = new RestTemplate(factory);
     }
 
     @Override
@@ -63,14 +69,14 @@ public class HttpRequestTool implements ToolExecutor {
             return ToolResult.fail("URL 不能为空", System.currentTimeMillis() - start);
         }
 
-        // 安全检查：阻止内网访问
-        String lowerUrl = url.toLowerCase();
-        for (String blocked : BLOCKED_HOSTS) {
-            if (lowerUrl.contains(blocked)) {
-                log.warn("Blocked internal network request: {}", url);
-                return ToolResult.fail("安全限制：不允许访问内网地址",
-                        System.currentTimeMillis() - start);
-            }
+        // 安全检查：解析 host 并校验 IP，阻止内网/云元数据访问
+        // （host 解析 + IP 前缀校验，杜绝十进制/八进制/十六进制 IP 与 DNS 双解析绕过；
+        //   子串匹配不再误伤路径/参数中含 "metadata"、"10." 等片段的合法 URL）
+        String blockedReason = checkBlockedUrl(url);
+        if (blockedReason != null) {
+            log.warn("Blocked internal network request: {} ({})", url, blockedReason);
+            return ToolResult.fail("安全限制：不允许访问内网地址",
+                    System.currentTimeMillis() - start);
         }
 
         try {
@@ -109,6 +115,51 @@ public class HttpRequestTool implements ToolExecutor {
             log.error("HTTP request failed: {} {}", method, url, e);
             return ToolResult.fail("HTTP 请求失败: " + e.getMessage(),
                     System.currentTimeMillis() - start);
+        }
+    }
+
+    /**
+     * 校验目标 URL 是否允许访问（SSRF 防护）。
+     * host 名黑名单 + DNS 解析后逐 IP 前缀校验；解析失败/非法 URL 一律拒绝（安全优先）。
+     *
+     * @return 被拦截原因（null 表示允许）
+     */
+    private String checkBlockedUrl(String url) {
+        try {
+            URI uri = new URI(url);
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) {
+                return "no host";
+            }
+            String lowerHost = host.toLowerCase(java.util.Locale.ROOT);
+
+            // 1. 主机名黑名单（精确/子域匹配）
+            for (String blocked : BLOCKED_HOST_NAMES) {
+                if (lowerHost.equals(blocked) || lowerHost.endsWith("." + blocked)) {
+                    return "blocked hostname: " + lowerHost;
+                }
+            }
+
+            // 2. DNS 解析出全部 IP（含 A/AAAA 双栈），逐 IP 前缀校验
+            //    十进制/十六进制/八进制 IP 字面量会被 InetAddress 正常解析并命中前缀
+            InetAddress[] addresses = InetAddress.getAllByName(host);
+            for (InetAddress addr : addresses) {
+                String ip = addr.getHostAddress();
+                // IPv6 去掉 zone index（如 fe80::1%eth0）
+                int zoneIdx = ip.indexOf('%');
+                if (zoneIdx > 0) {
+                    ip = ip.substring(0, zoneIdx);
+                }
+                for (String blocked : BLOCKED_IP_PREFIXES) {
+                    if (ip.startsWith(blocked)) {
+                        return "blocked ip: " + ip;
+                    }
+                }
+            }
+            return null;
+        } catch (Exception e) {
+            // URL 非法或 DNS 解析失败：拒绝（安全优先，宁可不可用不可被利用）
+            return "invalid url or dns resolution failed: " + e.getMessage();
         }
     }
 
