@@ -2,12 +2,13 @@ server:
   port: 8080
   servlet:
     context-path: /
-    # SSE 流式响应可长达数分钟（工具编排 + LLM 生成），
-    # 必须超过 Tomcat 默认 async timeout（30s），否则长会话中途被强制断开
-    async:
-      timeout: 1800000
 
 spring:
+  # SSE 流式响应可长达数分钟（工具编排 + LLM 生成），
+  # 必须覆盖 Spring MVC/容器的 async timeout（默认 30s），否则长会话中途被强制断开
+  mvc:
+    async:
+      request-timeout: 1800000
   application:
     name: myagent-springai
   profiles:

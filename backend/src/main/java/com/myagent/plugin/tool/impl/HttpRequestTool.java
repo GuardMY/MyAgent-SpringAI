@@ -42,8 +42,9 @@ public class HttpRequestTool implements ToolExecutor {
             "127.", "10.", "172.16.", "172.17.", "172.18.", "172.19.",
             "172.20.", "172.21.", "172.22.", "172.23.", "172.24.", "172.25.",
             "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31.",
-            "192.168.", "0.", "169.254.", "100.64.", "::1", "0:0:0:0:0:0:0:1",
-            "fe80:", "fc00:", "fd00:");
+            "192.168.", "0.", "169.254.", "100.64.", "100.100.100.", "::1",
+            "0:0:0:0:0:0:0:1", "::ffff:", "0:0:0:0:0:0:ffff:", "fe80:",
+            "fc00:", "fd00:");
 
     public HttpRequestTool() {
         // 显式超时 + 禁用重定向（SSRF 防护：黑名单只校验初始 URL，跟随 302 可绕过）
@@ -141,7 +142,10 @@ public class HttpRequestTool implements ToolExecutor {
             }
 
             // 2. DNS 解析出全部 IP（含 A/AAAA 双栈），逐 IP 前缀校验
-            //    十进制/十六进制/八进制 IP 字面量会被 InetAddress 正常解析并命中前缀
+            //    十进制/十六进制/八进制 IP 字面量会被 InetAddress 正常解析并命中前缀；
+            //    IPv4-mapped IPv6（::ffff:x.x.x.x）也归一化命中（::ffff: 前缀）
+            //    注：校验与连接是两次独立 DNS 解析，存在理论上的 DNS rebinding
+            //    TOCTOU 窗口；生产环境建议在网关层再做出口 IP 限制
             InetAddress[] addresses = InetAddress.getAllByName(host);
             for (InetAddress addr : addresses) {
                 String ip = addr.getHostAddress();

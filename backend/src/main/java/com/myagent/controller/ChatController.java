@@ -122,7 +122,9 @@ public class ChatController {
                 request.getModel());
 
         // 4. 累积完整内容用于流式结束后的 DB 持久化
-        StringBuilder fullContent = new StringBuilder();
+        //    注意：onNext（生产者线程）与 doOnCancel（中断线程）可能并发读写，
+        //    使用线程安全的 StringBuffer
+        StringBuffer fullContent = new StringBuffer();
         final Long finalSessionId = sessionId;
         final ChatSession finalCreatedSession = createdSession;
         final String intentType = ctx.getIntentType();
