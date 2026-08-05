@@ -13,6 +13,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Web搜索工具 — 对标 ChatGPT Browsing / Claude Web Search / Perplexity
@@ -56,14 +58,24 @@ public class WebSearchTool implements ToolExecutor {
             return ToolResult.fail("搜索关键词不能为空", System.currentTimeMillis() - start);
         }
 
+        // 免 Key 自动降级：brave/serpapi/bing 均需 API Key，未配置时
+        // 自动切换 cnbing（cn.bing.com 网页搜索，国内网络可达，无需 Key）
+        String effectiveProvider = config.getProvider().toLowerCase();
+        if ((config.getApiKey() == null || config.getApiKey().isBlank())
+                && ("brave".equals(effectiveProvider) || "serpapi".equals(effectiveProvider) || "bing".equals(effectiveProvider))) {
+            log.warn("WebSearch api-key 未配置，自动切换 cnbing provider（免 Key）");
+            effectiveProvider = "cnbing";
+        }
+
         try {
-            List<SearchResult> results = switch (config.getProvider().toLowerCase()) {
+            List<SearchResult> results = switch (effectiveProvider) {
                 case "brave" -> searchBrave(query, count);
                 case "serpapi" -> searchSerpApi(query, count);
                 case "bing" -> searchBing(query, count);
+                case "cnbing" -> searchCnBing(query, count);
                 default -> {
-                    log.warn("Unknown search provider: {}, falling back to brave", config.getProvider());
-                    yield searchBrave(query, count);
+                    log.warn("Unknown search provider: {}, falling back to cnbing", effectiveProvider);
+                    yield searchCnBing(query, count);
                 }
             };
 
@@ -164,6 +176,63 @@ public class WebSearchTool implements ToolExecutor {
             }
         }
         return results;
+    }
+
+    /**
+     * cn.bing.com 网页搜索 — 免 API Key，适用于国内网络环境
+     * 解析 <li class="b_algo"> 结果块（标题/链接/摘要）
+     */
+    private List<SearchResult> searchCnBing(String query, int count) {
+        String url = "https://cn.bing.com/search?q="
+                + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8)
+                + "&mkt=zh-CN&setlang=zh-CN&count=" + Math.min(count, 20);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36");
+        headers.set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        headers.set("Accept", "text/html,application/xhtml+xml");
+
+        ResponseEntity<String> resp = restTemplate.exchange(
+                url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+        String html = resp.getBody() == null ? "" : resp.getBody();
+
+        List<SearchResult> results = new ArrayList<>();
+        Pattern itemPattern = Pattern.compile("<li class=\"b_algo\"[^>]*>(.*?)</li>", Pattern.DOTALL);
+        Matcher itemMatcher = itemPattern.matcher(html);
+        int max = Math.min(count, 20);
+        while (itemMatcher.find() && results.size() < max) {
+            String block = itemMatcher.group(1);
+            String title = "";
+            String link = "";
+            Matcher linkMatcher = Pattern.compile(
+                    "<h2[^>]*>\s*<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", Pattern.DOTALL).matcher(block);
+            if (linkMatcher.find()) {
+                link = linkMatcher.group(1);
+                title = stripTags(linkMatcher.group(2));
+            }
+            String snippet = "";
+            Matcher snippetMatcher = Pattern.compile("<p[^>]*>(.*?)</p>", Pattern.DOTALL).matcher(block);
+            if (snippetMatcher.find()) {
+                snippet = stripTags(snippetMatcher.group(1));
+            }
+            if (!title.isEmpty()) {
+                results.add(new SearchResult(title, link, snippet));
+            }
+        }
+        return results;
+    }
+
+    /** 去除 HTML 标签并反转义常见实体 */
+    private String stripTags(String html) {
+        if (html == null) return "";
+        return html.replaceAll("<[^>]+>", "")
+                .replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&nbsp;", " ")
+                .trim();
     }
 
     /**
