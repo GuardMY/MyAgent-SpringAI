@@ -4,20 +4,22 @@
  * 将高速到达的文本块以可配置的速率逐步展示，避免前端渲染过于频繁，
  * 同时模拟打字机效果，提升可读性。
  *
+ * 默认不限速：feed 的内容立即完整展示（不限制流式输出速度）。
+ * 如需恢复限速，可通过环境变量配置：
+ *   VITE_STREAM_SPEED=50 → 每秒最多 50 字符（打字机效果）
+ *
  * 使用方式：
- *   const throttle = useStreamThrottle({ maxCharsPerSecond: 50 })
+ *   const throttle = useStreamThrottle()         // 不限速（默认）
+ *   const throttle = useStreamThrottle({ maxCharsPerSecond: 50 })  // 限速
  *   throttle.feed('Hello')
- *   // throttle.displayText 会以每秒 50 字符的速度逐步增长
+ *   // 不限速时 displayText 立即等于全部已 feed 内容
  */
 
 import { ref, onUnmounted } from 'vue'
 
-/** 默认每秒最大字符数 */
-const DEFAULT_MAX_CHARS_PER_SECOND = 50
-
 /**
  * 从环境变量读取速率配置（支持运行时覆盖）：
- * VITE_STREAM_SPEED=80 → 每秒 80 字符
+ * VITE_STREAM_SPEED=80 → 每秒 80 字符；缺省或 ≤0 → 不限速
  */
 export function getMaxCharsPerSecond(): number {
   const envVal = import.meta.env.VITE_STREAM_SPEED
@@ -25,25 +27,27 @@ export function getMaxCharsPerSecond(): number {
     const parsed = parseInt(envVal, 10)
     if (!isNaN(parsed) && parsed > 0) return parsed
   }
-  return DEFAULT_MAX_CHARS_PER_SECOND
+  return 0 // 0 = 不限速（默认）
 }
 
 export interface StreamThrottleOptions {
-  /** 每秒最大字符数，默认从 VITE_STREAM_SPEED 读取，回退到 50 */
+  /** 每秒最大字符数，默认从 VITE_STREAM_SPEED 读取；缺省/≤0 表示不限速 */
   maxCharsPerSecond?: number
 }
 
 export function useStreamThrottle(options: StreamThrottleOptions = {}) {
-  // 防御校验：非法配置（≤0/NaN）回退到环境变量/默认值，避免负数速率导致文本回退
+  // 防御校验：非法配置（≤0/NaN）回退到环境变量/默认值（默认不限速）
   let maxCharsPerSecond = options.maxCharsPerSecond ?? getMaxCharsPerSecond()
   if (!(maxCharsPerSecond > 0) || isNaN(maxCharsPerSecond)) {
     maxCharsPerSecond = getMaxCharsPerSecond()
   }
+  /** 是否启用限速（>0 时启用；≤0 不限速，feed 立即完整展示） */
+  const throttled = maxCharsPerSecond > 0
 
-  /** 对外展示的文本（节流后） */
+  /** 对外展示的文本（不限速时与 buffer 同步） */
   const displayText = ref('')
 
-  /** 是否正在节流展示中（还有未展示的缓冲内容） */
+  /** 是否正在节流展示中（还有未展示的缓冲内容；不限速时恒为 false） */
   const isActive = ref(false)
 
   /** 累积的原始文本缓冲区 */
@@ -105,10 +109,17 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   }
 
   /**
-   * 喂入新的文本块（全速累积，节流展示）
+   * 喂入新的文本块。
+   * 不限速模式（默认）：立即同步展示全部缓冲内容；
+   * 限速模式：全速累积，按 maxCharsPerSecond 节流展示。
    */
   function feed(text: string): void {
     buffer += text
+    if (!throttled) {
+      // 不限制流式输出速度：feed 即完整展示
+      displayText.value = buffer
+      return
+    }
     // 分批 push：超大文本块一次性展开为参数列表会触发参数数量上限（RangeError），
     // 分批追加保证 buffer 与 codepoints 缓存始终同步
     const chunk = Array.from(text)
