@@ -70,11 +70,17 @@ const reasoningRendered = computed(() => {
 
 /**
  * 清理 LLM 偶发输出的 XML 风格工具调用原文（<invoke name="...">...</invoke>），
+ * 兼容全角竖线变体（<|｜tool_calls>/<|｜invoke>，DeepSeek 系模型偶发输出），
  * 避免原始调用格式直接展示给用户（工具执行过程已通过 tool_call/tool_result 事件展示）。
  */
 function cleanToolInvokeXml(text: string): string {
   if (!text || !text.includes('invoke')) return text
-  return text.replace(/<[|｜]*invoke[\s\S]*?<\/[|｜]*invoke>/g, '').trim()
+  let cleaned = text
+    // 优先移除 <|｜tool_calls> 包裹块（内部含多个 invoke）
+    .replace(/<[|｜]*tool_calls>[\s\S]*?<\/[|｜]*tool_calls>/g, '')
+    // 再移除未包裹的 invoke 块
+    .replace(/<[|｜]*invoke[\s\S]*?<\/[|｜]*invoke>/g, '')
+  return cleaned.trim()
 }
 
 const intentLabel = computed(() => {
