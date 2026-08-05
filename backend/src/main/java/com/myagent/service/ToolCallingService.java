@@ -167,8 +167,9 @@ public class ToolCallingService {
             LlmResponse response = client.chatSync(param);
 
             if (!response.isSuccess()) {
+                log.warn("ToolCallingService: model call failed: {}", response.getErrorMessage());
                 return ToolCallingResult.builder()
-                        .finalContent("抱歉，调用模型失败: " + response.getErrorMessage())
+                        .finalContent("抱歉，模型服务暂时不可用，请稍后重试。")
                         .totalTokens(totalTokens)
                         .toolCallRecords(records)
                         .durationMs(System.currentTimeMillis() - start)
@@ -391,7 +392,8 @@ public class ToolCallingService {
         LlmResponse response = client.chatSync(param);
 
         if (!response.isSuccess()) {
-            return Flux.just("抱歉，调用模型失败: " + response.getErrorMessage());
+            log.warn("ToolCallingService stream: model call failed: {}", response.getErrorMessage());
+            return Flux.just("抱歉，模型服务暂时不可用，请稍后重试。");
         }
 
         // ── LLM 要求调用工具 ────────────────────

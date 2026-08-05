@@ -165,9 +165,9 @@ public class ChatController {
                         finalSessionId, fullContent.toString())))
                 .onErrorResume(e -> {
                     log.error("Stream error for session={}: {}", finalSessionId, e.getMessage());
-                    // 错误事件中携带已累积的部分内容，方便前端兜底展示
+                    // 错误事件中携带已累积的部分内容，方便前端兜底展示；错误详情仅进日志，不透传内部细节
                     String accumulatedContent = fullContent.toString();
-                    String errorJson = buildErrorEvent(finalSessionId, e.getMessage(), accumulatedContent);
+                    String errorJson = buildErrorEvent(finalSessionId, "服务器处理出错，请稍后重试。", accumulatedContent);
                     return Flux.just(errorJson);
                 });
 
