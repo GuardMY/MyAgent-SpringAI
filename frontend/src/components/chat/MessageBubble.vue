@@ -48,7 +48,7 @@ const avatarIcon = computed(() => {
 const renderedContent = computed(() => {
   if (!props.content) return ''
   try {
-    const result = marked.parse(props.content, { async: false }) as string
+    const result = marked.parse(cleanToolInvokeXml(props.content), { async: false }) as string
     // DOMPurify 清洗：LLM 输出经 v-html 渲染，必须过滤恶意 HTML/脚本
     return DOMPurify.sanitize(result) || ''
   } catch {
@@ -61,12 +61,21 @@ const renderedContent = computed(() => {
 const reasoningRendered = computed(() => {
   if (!props.reasoning) return ''
   try {
-    const result = marked.parse(props.reasoning, { async: false }) as string
+    const result = marked.parse(cleanToolInvokeXml(props.reasoning), { async: false }) as string
     return DOMPurify.sanitize(result) || ''
   } catch {
     return props.reasoning.replace(/</g, '&lt;').replace(/>/g, '&gt;')
   }
 })
+
+/**
+ * 清理 LLM 偶发输出的 XML 风格工具调用原文（<invoke name="...">...</invoke>），
+ * 避免原始调用格式直接展示给用户（工具执行过程已通过 tool_call/tool_result 事件展示）。
+ */
+function cleanToolInvokeXml(text: string): string {
+  if (!text || !text.includes('<invoke')) return text
+  return text.replace(/<invoke[\s\S]*?<\/invoke>/g, '').trim()
+}
 
 const intentLabel = computed(() => {
   if (!props.intentType) return ''

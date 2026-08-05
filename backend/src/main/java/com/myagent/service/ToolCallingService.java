@@ -360,9 +360,14 @@ public class ToolCallingService {
         }
 
         // ── LLM 要求调用工具 ────────────────────
-        if (response.hasToolCalls()) {
+        // 部分模型（如 deepseek-v4-flash）偶发将工具调用输出为 <invoke> XML 文本而非
+        // 结构化 tool_calls，此处做兜底解析，避免 XML 原文流入最终回答
+        List<LlmResponse.ToolCall> toolCalls = response.hasToolCalls()
+                ? response.getToolCalls()
+                : parseXmlToolCalls(response.getContent());
+        if (!toolCalls.isEmpty()) {
             log.info("ToolCallingService stream round {}: {} tool calls requested",
-                    round + 1, response.getToolCalls().size());
+                    round + 1, toolCalls.size());
 
             // 记录 assistant 的工具调用消息
             Map<String, String> assistantMsg = new HashMap<>();
@@ -389,7 +394,7 @@ public class ToolCallingService {
             // 工具执行（defer 中阻塞）完成后发 tool_result，
             // 再异步衔接下一轮 —— 全部为 Flux 组合，无嵌套订阅
             Flux<String> roundFlux = Flux.empty();
-            for (LlmResponse.ToolCall tc : response.getToolCalls()) {
+            for (LlmResponse.ToolCall tc : toolCalls) {
                 String tcJson = EVENT_PREFIX + buildToolCallJson(tc, round + 1);
                 String statusJson = EVENT_PREFIX + buildStatusJson("正在调用工具 " + tc.getName() + " ...");
                 Flux<String> execAndResult = Flux.defer(() -> {
@@ -442,6 +447,49 @@ public class ToolCallingService {
     }
 
     /**
+     * 解析模型输出的 XML 风格工具调用（Anthropic invoke 格式兜底）。
+     * 格式示例：<invoke name="web_search"><parameter name="query">xxx</parameter></invoke>
+     *
+     * @return 解析出的工具调用列表；无 XML 调用时返回空列表
+     */
+    private List<LlmResponse.ToolCall> parseXmlToolCalls(String content) {
+        List<LlmResponse.ToolCall> result = new ArrayList<>();
+        if (content == null || !content.contains("<invoke")) {
+            return result;
+        }
+        Pattern invokePattern = Pattern.compile(
+                "<invoke\s+name=\"([^\"]+)\"[^>]*>([\s\S]*?)</invoke>",
+                Pattern.CASE_INSENSITIVE);
+        Matcher invokeMatcher = invokePattern.matcher(content);
+        while (invokeMatcher.find()) {
+            String name = invokeMatcher.group(1).trim();
+            String body = invokeMatcher.group(2);
+            if (name.isEmpty()) {
+                continue;
+            }
+            try {
+                Map<String, Object> args = new LinkedHashMap<>();
+                Pattern paramPattern = Pattern.compile(
+                        "<parameter\s+name=\"([^\"]+)\"[^>]*>([\s\S]*?)</parameter>",
+                        Pattern.CASE_INSENSITIVE);
+                Matcher paramMatcher = paramPattern.matcher(body);
+                while (paramMatcher.find()) {
+                    args.put(paramMatcher.group(1).trim(), paramMatcher.group(2).trim());
+                }
+                String argsJson = objectMapper.writeValueAsString(args);
+                result.add(new LlmResponse.ToolCall(
+                        "xml_" + (result.size() + 1), name, argsJson));
+            } catch (JsonProcessingException e) {
+                log.warn("Failed to serialize XML tool arguments: {}", e.getMessage());
+            }
+        }
+        if (!result.isEmpty()) {
+            log.info("Parsed {} XML-style tool call(s) from decision content", result.size());
+        }
+        return result;
+    }
+
+    /**
      * 最终回答轮：不带 tools 的 chatStream 真流式（与普通对话路径一致，保证 token 级即时推送）
      */
     private Flux<String> finalAnswerFlux(BaseLlmClient client, String model, String systemPrompt,
@@ -454,7 +502,9 @@ public class ToolCallingService {
                 .maxTokens(PER_ROUND_MAX_TOKENS)
                 .build();
         return client.chatStream(finalParam)
-                .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX));
+                .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX))
+                // 兜底：过滤流式中残留的 XML 工具调用块
+                .filter(chunk -> !chunk.contains("<invoke"));
     }
 
     /**
