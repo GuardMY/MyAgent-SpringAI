@@ -46,9 +46,9 @@ const avatarIcon = computed(() => {
 })
 
 const renderedContent = computed(() => {
-  if (!props.content) return ''
+  if (!effectiveContent.value) return ''
   try {
-    const result = marked.parse(cleanToolInvokeXml(props.content), { async: false }) as string
+    const result = marked.parse(effectiveContent.value, { async: false }) as string
     // DOMPurify 清洗：LLM 输出经 v-html 渲染，必须过滤恶意 HTML/脚本
     return DOMPurify.sanitize(result) || ''
   } catch {
@@ -121,8 +121,11 @@ const showTokenUsage = computed(() => {
   return props.tokenUsage && (props.tokenUsage.promptTokens > 0 || props.tokenUsage.totalTokens > 0)
 })
 
+/** 清理 XML 工具调用原文后的有效内容（XML-only 时为空） */
+const effectiveContent = computed(() => cleanToolInvokeXml(props.content || ''))
+
 const isEmptyContent = computed(() => {
-  return !props.isStreaming && (!props.content || props.content.trim() === '')
+  return !props.isStreaming && (!effectiveContent.value || effectiveContent.value.trim() === '')
 })
 
 /** 流式状态文本 */
