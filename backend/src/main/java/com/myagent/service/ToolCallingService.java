@@ -153,6 +153,7 @@ public class ToolCallingService {
         conversation.add(Map.of("role", "user", "content", userMessage));
 
         // ─── 工具调用循环 (对标 OpenAI/Claude 的实现) ──────────────
+        int duplicateCount = 0;
         for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
             LlmParam param = LlmParam.builder()
                     .model(model != null && !model.isBlank() ? model : client.getModelName())
@@ -185,6 +186,19 @@ public class ToolCallingService {
 
             // ── 如果 LLM 返回了 tool_calls ───────────────────
             if (response.hasToolCalls()) {
+                // 重复工具调用检测（与流式版一致）：相同调用序列连续出现时终止循环，
+                // 让 LLM 基于已有工具结果总结回答
+                if (isDuplicateToolCalls(conversation, response.getToolCalls())) {
+                    duplicateCount++;
+                    log.warn("ToolCallingService round {}: duplicate tool calls, count={}",
+                            round + 1, duplicateCount);
+                    if (duplicateCount >= MAX_DUPLICATE_ROUNDS) {
+                        log.warn("ToolCallingService: duplicate tool calls exceeded limit, answering directly");
+                        break;
+                    }
+                } else {
+                    duplicateCount = 0;
+                }
                 log.info("ToolCallingService round {}: {} tool calls requested",
                         round + 1, response.getToolCalls().size());
 
