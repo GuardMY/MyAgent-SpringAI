@@ -523,10 +523,22 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
   border-top: 1px solid #eee;
 }
 
-/* ========== 回答内容区域（内嵌于流式容器中） ========== */
+/* ========== 回答内容区域（正文文本框，内嵌于流式容器中） ========== */
 .streaming-content-wrapper {
+  width: 520px;
+  max-width: 92%;
+  border: 1px solid #e3e6ee;
+  border-radius: 8px;
+  background: #fdfdfe;
+  padding: 10px 14px;
   word-break: break-word;
   animation: fadeInUp 0.2s ease;
+  transition: border-color 0.3s ease;
+}
+
+.message-content {
+  line-height: 1.7;
+  font-size: 14px;
 }
 
 /* ========== 工具调用过程区域 ========== */

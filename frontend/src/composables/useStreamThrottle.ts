@@ -52,6 +52,9 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   const tickMs = 50 // 每秒 20 次更新，视觉平滑
   const charsPerTick = maxCharsPerSecond / (1000 / tickMs)
 
+  /** 浮点余数累积：保证实际速率严格 ≤ maxCharsPerSecond（避免 ceil 超速） */
+  let carry = 0
+
   function startTimer(): void {
     if (timer) return
     isActive.value = true
@@ -63,12 +66,21 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
         return
       }
 
+      // 精确速率控制：每 tick 累积浮点余数，整数部分作为本次释放的字符数。
+      // 例：50 字符/秒 → 每 tick 2.5 字符 → 交替释放 2/3 字符，平均恰好 50
+      carry += charsPerTick
+      const charsToRelease = Math.floor(carry)
+      carry -= charsToRelease
+
       // 计算本次 tick 应展示到的位置
       const targetLen = Math.min(
         buffer.length,
-        displayText.value.length + Math.ceil(charsPerTick)
+        displayText.value.length + charsToRelease
       )
 
+      if (targetLen === buffer.length) {
+        carry = 0
+      }
       displayText.value = buffer.slice(0, targetLen)
     }, tickMs)
   }
