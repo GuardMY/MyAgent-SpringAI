@@ -1,6 +1,7 @@
 package com.myagent.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
@@ -519,22 +520,60 @@ public class ToolCallingService {
         if (toolCalls == null || toolCalls.isEmpty()) {
             return false;
         }
-        String current;
-        try {
-            current = objectMapper.writeValueAsString(toolCalls.stream()
-                    .map(tc -> Map.of("name", tc.getName(), "arguments", tc.getArguments()))
-                    .collect(Collectors.toList()));
-        } catch (JsonProcessingException e) {
+        String current = normalizeToolCallsJson(toolCalls.stream()
+                .map(tc -> {
+                    Map<String, String> m = new LinkedHashMap<>();
+                    m.put("name", tc.getName());
+                    m.put("arguments", tc.getArguments());
+                    return m;
+                })
+                .collect(Collectors.toList()));
+        if (current == null) {
             return false;
         }
         for (int i = conversation.size() - 1; i >= 0; i--) {
             Map<String, String> msg = conversation.get(i);
             if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
-                String previous = msg.get("tool_calls");
+                String previous = normalizeToolCallsJson(msg.get("tool_calls"));
                 return previous != null && previous.equals(current);
             }
         }
         return false;
+    }
+
+    /**
+     * 将工具调用列表归一化为 [{name, arguments}] 的 JSON 序列化。
+     * 兼容 conversation 中两种格式：完整格式 [{id,type,function:{name,arguments}}]
+     * 与平铺格式 [{name, arguments}]；使用 LinkedHashMap 固定键序，保证比较稳定。
+     */
+    private String normalizeToolCallsJson(Object toolCalls) {
+        if (toolCalls == null) {
+            return null;
+        }
+        try {
+            JsonNode arr = toolCalls instanceof String str
+                    ? objectMapper.readTree(str)
+                    : objectMapper.valueToTree(toolCalls);
+            List<Map<String, String>> normalized = new ArrayList<>();
+            if (arr != null && arr.isArray()) {
+                for (JsonNode call : arr) {
+                    JsonNode fn = call.get("function");
+                    Map<String, String> m = new LinkedHashMap<>();
+                    if (fn != null && fn.isObject()) {
+                        m.put("name", fn.path("name").asText(""));
+                        m.put("arguments", fn.path("arguments").asText(""));
+                    } else {
+                        m.put("name", call.path("name").asText(""));
+                        m.put("arguments", call.path("arguments").asText(""));
+                    }
+                    normalized.add(m);
+                }
+            }
+            return objectMapper.writeValueAsString(normalized);
+        } catch (Exception e) {
+            log.debug("normalizeToolCallsJson failed: {}", e.getMessage());
+            return null;
+        }
     }
 
     /**
