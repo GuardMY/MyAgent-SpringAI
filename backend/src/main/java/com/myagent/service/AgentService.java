@@ -133,8 +133,11 @@ public class AgentService {
                     .build();
 
             LlmResponse llmResponse = callLlmWithRetry(client, param, 0);
+            if (!llmResponse.isSuccess()) {
+                log.warn("AgentService: model call failed: {}", llmResponse.getErrorMessage());
+            }
             content = llmResponse.isSuccess() ? llmResponse.getContent()
-                    : "抱歉，处理请求时出现错误: " + llmResponse.getErrorMessage();
+                    : "抱歉，模型服务暂时不可用，请稍后重试。";
 
             if (llmResponse.getTokenUsage() != null) {
                 totalTokens = llmResponse.getTokenUsage().getTotalTokens();
