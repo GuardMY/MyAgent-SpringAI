@@ -529,9 +529,10 @@ export function useChat() {
           : '响应加载失败，请重新发送')
 
       if (retryCount.value < MAX_RETRY) {
-        // 自动重试
+        // 自动重试：先移除上一轮残留的流式占位消息，避免重试时出现重复气泡
         retryCount.value++
         ElMessage.warning(`请求失败，正在自动重试 (${retryCount.value}/${MAX_RETRY})...`)
+        chatStore.setMessages(chatStore.messages.filter(m => !(m as any).isStreaming))
         return doSendStream(content, sessionId || requestSessionId, true)
       }
 
