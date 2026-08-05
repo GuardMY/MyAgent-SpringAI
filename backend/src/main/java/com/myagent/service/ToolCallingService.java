@@ -374,9 +374,10 @@ public class ToolCallingService {
             // 记录 assistant 的工具调用消息
             Map<String, String> assistantMsg = new HashMap<>();
             assistantMsg.put("role", "assistant");
-            assistantMsg.put("content", response.getContent() != null ? response.getContent() : "");
+            // 清除决策轮 content 中的 XML 工具调用文本，避免下一轮模型复读（history poisoning）
+            assistantMsg.put("content", cleanXmlToolCalls(response.getContent()));
             try {
-                assistantMsg.put("tool_calls", objectMapper.writeValueAsString(response.getToolCalls().stream()
+                assistantMsg.put("tool_calls", objectMapper.writeValueAsString(toolCalls.stream()
                         .map(tc -> Map.of(
                                 "id", tc.getId(),
                                 "type", "function",
@@ -446,6 +447,20 @@ public class ToolCallingService {
         // ── 最终回答：真流式（不带 tools，单层 Flux 与普通对话路径一致）──
         log.info("ToolCallingService stream round {}: final answer (streaming)", round + 1);
         return finalAnswerFlux(client, model, systemPrompt, conversation);
+    }
+
+    /**
+     * 清理 LLM 偶发输出的 XML 工具调用文本（<invoke>...</invoke> 及全角竖线变体）。
+     * 与前端 cleanToolInvokeXml 保持同一语义。
+     */
+    private String cleanXmlToolCalls(String content) {
+        if (content == null || !content.contains("invoke")) {
+            return content;
+        }
+        return content
+                .replaceAll("<[|｜]*tool_calls>[\\s\\S]*?</[|｜]*tool_calls>", "")
+                .replaceAll("<[|｜]*invoke[\\s\\S]*?</[|｜]*invoke>", "")
+                .trim();
     }
 
     /**

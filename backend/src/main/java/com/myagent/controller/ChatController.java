@@ -268,13 +268,26 @@ public class ChatController {
                 log.warn("Failed to serialize reasoning metadata: session={}", sessionId);
             }
         }
+        // 清理 LLM 偶发输出的 XML 工具调用文本，避免原始格式持久化到 DB
+        String cleanContent = cleanXmlToolCalls(content);
         try {
-            chatService.saveMessage(sessionId, "assistant", content, intentType, 0, metadataJson);
+            chatService.saveMessage(sessionId, "assistant", cleanContent, intentType, 0, metadataJson);
             log.info("Stream saved to DB: session={}, content length={}, signal={}",
-                    sessionId, content.length(), signal);
+                    sessionId, cleanContent.length(), signal);
         } catch (Exception e) {
             log.error("Failed to save streamed message: session={}", sessionId, e);
         }
+    }
+
+    /** 清理 LLM 偶发输出的 XML 工具调用文本（<invoke>...</invoke>，兼容全角竖线变体） */
+    private String cleanXmlToolCalls(String text) {
+        if (text == null || !text.contains("invoke")) {
+            return text;
+        }
+        return text
+                .replaceAll("<[|｜]*tool_calls>[\\s\\S]*?</[|｜]*tool_calls>", "")
+                .replaceAll("<[|｜]*invoke[\\s\\S]*?</[|｜]*invoke>", "")
+                .trim();
     }
 
     /**
