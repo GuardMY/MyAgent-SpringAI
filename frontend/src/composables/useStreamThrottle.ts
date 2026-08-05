@@ -34,7 +34,11 @@ export interface StreamThrottleOptions {
 }
 
 export function useStreamThrottle(options: StreamThrottleOptions = {}) {
-  const { maxCharsPerSecond = getMaxCharsPerSecond() } = options
+  // 防御校验：非法配置（≤0/NaN）回退到环境变量/默认值，避免负数速率导致文本回退
+  let maxCharsPerSecond = options.maxCharsPerSecond ?? getMaxCharsPerSecond()
+  if (!(maxCharsPerSecond > 0) || isNaN(maxCharsPerSecond)) {
+    maxCharsPerSecond = getMaxCharsPerSecond()
+  }
 
   /** 对外展示的文本（节流后） */
   const displayText = ref('')

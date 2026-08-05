@@ -19,9 +19,10 @@ const showReasoning = ref(true)
 /** 思考文本框 DOM 引用（用于自动滚动到最新行） */
 const thinkingContentRef = ref<HTMLElement | null>(null)
 
-// 正文输出开始时自动折叠思考面板
+// 正文输出开始时自动折叠思考面板；下一轮新思考开始时恢复展开
 watch(hasContentStarted, (newVal) => {
   if (newVal) showReasoning.value = false
+  else showReasoning.value = true
 })
 
 // 思考文本变化时自动滚动到底部（展示最新两行）
