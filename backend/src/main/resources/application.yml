@@ -127,19 +127,6 @@ myagent:
       - remove-low-weight-history
       - remove-duplicates
 
-  # Intent recognition
-  intent:
-    cache-enabled: true
-    cache-ttl-seconds: 300
-    rule-priority-threshold: 0.85
-    llm-fallback-enabled: true
-
-  # Task planner
-  planner:
-    max-subtasks: 10
-    max-retries-per-task: 3
-    default-strategy: cot  # direct | simple | cot
-
   # ─── RAG (Retrieval-Augmented Generation) ────────────────────────
   rag:
     embedding:
