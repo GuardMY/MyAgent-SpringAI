@@ -195,6 +195,10 @@ public class WebSearchTool implements ToolExecutor {
         ResponseEntity<String> resp = restTemplate.exchange(
                 url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
         String html = resp.getBody() == null ? "" : resp.getBody();
+        // 防御：限制解析输入大小，避免超大响应页面的正则扫描耗时
+        if (html.length() > 1_000_000) {
+            html = html.substring(0, 1_000_000);
+        }
 
         List<SearchResult> results = new ArrayList<>();
         Pattern itemPattern = Pattern.compile("<li class=\"b_algo\"[^>]*>(.*?)</li>", Pattern.DOTALL);
