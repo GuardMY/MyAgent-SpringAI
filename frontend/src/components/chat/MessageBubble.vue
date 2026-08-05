@@ -73,8 +73,8 @@ const reasoningRendered = computed(() => {
  * 避免原始调用格式直接展示给用户（工具执行过程已通过 tool_call/tool_result 事件展示）。
  */
 function cleanToolInvokeXml(text: string): string {
-  if (!text || !text.includes('<invoke')) return text
-  return text.replace(/<invoke[\s\S]*?<\/invoke>/g, '').trim()
+  if (!text || !text.includes('invoke')) return text
+  return text.replace(/<[|｜]*invoke[\s\S]*?<\/[|｜]*invoke>/g, '').trim()
 }
 
 const intentLabel = computed(() => {

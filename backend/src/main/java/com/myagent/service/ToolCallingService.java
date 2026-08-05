@@ -460,7 +460,7 @@ public class ToolCallingService {
             return result;
         }
         Pattern invokePattern = Pattern.compile(
-                "<invoke\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</invoke>",
+                "<[|｜]*invoke\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</[|｜]*invoke>",
                 Pattern.CASE_INSENSITIVE);
         Matcher invokeMatcher = invokePattern.matcher(content);
         while (invokeMatcher.find()) {
@@ -472,7 +472,7 @@ public class ToolCallingService {
             try {
                 Map<String, Object> args = new LinkedHashMap<>();
                 Pattern paramPattern = Pattern.compile(
-                        "<parameter\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</parameter>",
+                        "<[|｜]*parameter\\s+name=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</[|｜]*parameter>",
                         Pattern.CASE_INSENSITIVE);
                 Matcher paramMatcher = paramPattern.matcher(body);
                 while (paramMatcher.find()) {
@@ -505,8 +505,8 @@ public class ToolCallingService {
                 .build();
         return client.chatStream(finalParam)
                 .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX))
-                // 兜底：过滤流式中残留的 XML 工具调用块
-                .filter(chunk -> !chunk.contains("<invoke"));
+                // 兜底：过滤流式中残留的 XML 工具调用块（兼容全角竖线变体 <|｜invoke>）
+                .filter(chunk -> !chunk.contains("<invoke") && !chunk.contains("<|｜invoke"));
     }
 
     /**
