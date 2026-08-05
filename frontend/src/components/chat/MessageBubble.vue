@@ -385,7 +385,7 @@ watch(
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 14px;
+  padding: 8px 18px;
   cursor: pointer;
   user-select: none;
   transition: background 0.15s ease;
@@ -426,7 +426,7 @@ watch(
 }
 
 .reasoning-fold-content {
-  padding: 10px 14px;
+  padding: 10px 18px 12px 18px;
   font-size: 13px;
   line-height: 1.65;
   color: var(--text-muted);

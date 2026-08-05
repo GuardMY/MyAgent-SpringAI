@@ -313,13 +313,17 @@ public class AgentService {
 
     /**
      * 判断是否启用工具调用模式
-     * TOOL_CALL 和 RAG_SEARCH 意图优先使用工具
+     *
+     * 说明：不依赖 intent.isNeedTool()（LLM/规则识别器对"闲聊/知识"类问题的
+     * needTool 默认 false，会导致实时信息类问题无法触发 web_search 等工具），
+     * 而是按意图类型白名单放行——工具是否真的被调用由 LLM 在工具编排中自行决定，
+     * 未触发工具时退化为普通对话，无副作用。
      */
-    private boolean shouldUseTools(IntentResult intent) {        if (intent == null || !intent.isNeedTool()) return false;
+    private boolean shouldUseTools(IntentResult intent) {
+        if (intent == null) return false;
         return switch (intent.getIntentType()) {
-            case TOOL_CALL, RAG_SEARCH -> true;
-            case KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true; // 所有意图都可能受益于工具
-            default -> true;
+            case TOOL_CALL, RAG_SEARCH, KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true;
+            default -> false;
         };
     }
 
