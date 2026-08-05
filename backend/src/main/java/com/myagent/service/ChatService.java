@@ -55,12 +55,21 @@ public class ChatService {
      */
     public ChatMessage saveMessage(Long sessionId, String role, String content,
                                     String intentType, int tokenCount) {
+        return saveMessage(sessionId, role, content, intentType, tokenCount, null);
+    }
+
+    /**
+     * 保存消息（带元数据，如思考过程 reasoning）
+     */
+    public ChatMessage saveMessage(Long sessionId, String role, String content,
+                                    String intentType, int tokenCount, String metadataJson) {
         ChatMessage message = new ChatMessage();
         message.setSessionId(sessionId);
         message.setRole(role);
         message.setContent(content);
         message.setIntentType(intentType);
         message.setTokenCount(tokenCount);
+        message.setMetadataJson(metadataJson);
         messageMapper.insert(message);
 
         // 更新会话的最后活动时间

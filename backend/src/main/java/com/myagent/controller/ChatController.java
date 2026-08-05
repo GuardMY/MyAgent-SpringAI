@@ -65,7 +65,7 @@ public class ChatController {
         }
 
         // 保存用户消息
-        chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0);
+        chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0, null);
 
         // 调用Agent处理
         ChatResponse response = agentService.processChat(
@@ -80,7 +80,8 @@ public class ChatController {
         if (response.getContent() != null) {
             chatService.saveMessage(sessionId, "assistant", response.getContent(),
                     response.getIntentType(),
-                    response.getTokenUsage() != null ? (int) response.getTokenUsage().getTotalTokens() : 0);
+                    response.getTokenUsage() != null ? (int) response.getTokenUsage().getTotalTokens() : 0,
+                    null);
         }
 
         return ApiResponse.success(response);
@@ -112,7 +113,7 @@ public class ChatController {
         }
 
         // 2. 保存用户消息
-        chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0);
+        chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0, null);
 
         // 3. 获取流式上下文（意图识别 + 上下文构建 + LLM 流）
         StreamContext ctx = agentService.processChatStream(
@@ -125,6 +126,8 @@ public class ChatController {
         //    注意：onNext（生产者线程）与 doOnCancel（中断线程）可能并发读写，
         //    使用线程安全的 StringBuffer
         StringBuffer fullContent = new StringBuffer();
+        // 累积思考过程（[思考] 前缀 chunk），随消息持久化以便刷新后保留
+        StringBuffer fullReasoning = new StringBuffer();
         final Long finalSessionId = sessionId;
         final ChatSession finalCreatedSession = createdSession;
         final String intentType = ctx.getIntentType();
@@ -137,6 +140,7 @@ public class ChatController {
                         log.debug("SSE emit: {}", chunk.length() > 60 ? chunk.substring(0, 60) + "..." : chunk);
                     }
                     if (chunk.startsWith(THINKING_PREFIX)) {
+                        fullReasoning.append(chunk.substring(THINKING_PREFIX.length()));
                         return buildChunkEvent("reasoning", chunk.substring(THINKING_PREFIX.length()));
                     }
                     if (chunk.startsWith(ToolCallingService.EVENT_PREFIX)) {
@@ -147,11 +151,14 @@ public class ChatController {
                     return buildChunkEvent("content", chunk);
                 })
                 .doOnComplete(() -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "complete"))
+                        finalSessionId, intentType, fullContent.toString(), "complete",
+                        fullReasoning.toString()))
                 .doOnError(error -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "error"))
+                        finalSessionId, intentType, fullContent.toString(), "error",
+                        fullReasoning.toString()))
                 .doOnCancel(() -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "cancel"));
+                        finalSessionId, intentType, fullContent.toString(), "cancel",
+                        fullReasoning.toString()));
 
         // The client needs the id before the first LLM token so a newly
         // created conversation can appear in the sidebar immediately.
@@ -247,14 +254,22 @@ public class ChatController {
         }
     }
 
-    private void persistStreamedMessage(Long sessionId, String intentType, String content, String signal) {
-        // Reasoning content is removed before this method is called.
+    private void persistStreamedMessage(Long sessionId, String intentType, String content, String signal,
+                                        String reasoning) {
         if (content.isEmpty()) {
             log.warn("Stream completed with empty content: session={}, signal={}", sessionId, signal);
             return;
         }
+        String metadataJson = null;
+        if (reasoning != null && !reasoning.isEmpty()) {
+            try {
+                metadataJson = OBJECT_MAPPER.writeValueAsString(Map.of("reasoning", reasoning));
+            } catch (Exception e) {
+                log.warn("Failed to serialize reasoning metadata: session={}", sessionId);
+            }
+        }
         try {
-            chatService.saveMessage(sessionId, "assistant", content, intentType, 0);
+            chatService.saveMessage(sessionId, "assistant", content, intentType, 0, metadataJson);
             log.info("Stream saved to DB: session={}, content length={}, signal={}",
                     sessionId, content.length(), signal);
         } catch (Exception e) {

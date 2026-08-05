@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { UserFilled, Cpu, Refresh } from '@element-plus/icons-vue'
+import { UserFilled, Cpu, Refresh, VideoPause } from '@element-plus/icons-vue'
 import TokenUsage from '@/components/agent/TokenUsage.vue'
 import { useChatStore } from '@/stores/chat'
+import type { ToolLogItem } from '@/composables/useChat'
 
 const props = defineProps<{
   role: string
@@ -18,10 +19,17 @@ const props = defineProps<{
   errorText?: string
   /** 思考过程全文（流式结束后随消息保留） */
   reasoning?: string
+  /** 是否处于流式输出中（占位消息） */
+  isStreaming?: boolean
+  /** 当前流式轮的工具调用日志 */
+  toolLogs?: ToolLogItem[]
+  /** 当前工具执行状态提示 */
+  toolStatus?: string
 }>()
 
 const emit = defineEmits<{
   retry: [messageId: number]
+  stop: []
 }>()
 
 /** 思考过程折叠框是否展开（默认折叠） */
@@ -84,8 +92,66 @@ const showTokenUsage = computed(() => {
 })
 
 const isEmptyContent = computed(() => {
-  return !props.content || props.content.trim() === ''
+  return !props.isStreaming && (!props.content || props.content.trim() === '')
 })
+
+/** 流式状态文本 */
+const streamingStatusText = computed(() => {
+  if (!props.reasoning && !props.content) return 'AI 思考中...'
+  if (props.reasoning && !props.content) return 'AI 深度思考中...'
+  return 'AI 正在输出'
+})
+
+/** 是否处于等待首字节阶段 */
+const showWaiting = computed(() => {
+  return props.isStreaming && !props.reasoning && !props.content
+})
+
+// ========== 工具调用日志 ==========
+
+/** 工具日志状态图标 */
+function toolStatusIcon(log: ToolLogItem): string {
+  if (log.status === 'running') return '⏳'
+  return log.status === 'success' ? '✅' : '❌'
+}
+
+/** 工具日志状态文本 */
+function toolStatusText(log: ToolLogItem): string {
+  if (log.status === 'running') return '执行中...'
+  if (log.status === 'success') return `成功 (${log.durationMs ?? 0}ms)`
+  return `失败 (${log.durationMs ?? 0}ms)`
+}
+
+/** 工具参数摘要 */
+function toolArgsSummary(log: ToolLogItem): string {
+  if (!log.arguments) return ''
+  try {
+    const args = typeof log.arguments === 'string'
+      ? JSON.parse(log.arguments)
+      : log.arguments
+    const parts = Object.entries(args as Record<string, unknown>)
+      .map(([k, v]) => `${k}=${String(v).slice(0, 60)}`)
+    return parts.length ? parts.join(', ') : ''
+  } catch {
+    return String(log.arguments).slice(0, 80)
+  }
+}
+
+/** 是否展示工具调用状态提示 */
+const hasToolStatus = computed(() => props.toolStatus && (props.toolLogs || []).some(l => l.status === 'running'))
+
+// 思考阶段自动展开思考框；正文开始后自动折叠
+watch(
+  () => [props.isStreaming, props.reasoning, props.content],
+  () => {
+    if (props.isStreaming && props.reasoning && !props.content) {
+      showReasoning.value = true
+    } else if (props.content) {
+      showReasoning.value = false
+    }
+  },
+  { immediate: true }
+)
 </script>
 
 <template>
@@ -110,10 +176,29 @@ const isEmptyContent = computed(() => {
             {{ intentLabel }}
           </el-tag>
           <span class="message-time">{{ formattedTime }}</span>
+          <span v-if="isStreaming" class="streaming-status">{{ streamingStatusText }}</span>
+          <el-button
+            v-if="isStreaming"
+            size="small"
+            type="danger"
+            :icon="VideoPause"
+            text
+            class="stop-btn"
+            @click="emit('stop')"
+          >
+            中断
+          </el-button>
         </div>
 
         <!-- 消息内容区域 -->
         <div class="message-content-wrapper">
+          <!-- 等待首字节动画 -->
+          <div v-if="showWaiting" class="thinking-dots">
+            <span class="dot" />
+            <span class="dot" />
+            <span class="dot" />
+          </div>
+
           <!-- 思考过程折叠框（正文上方保留，默认折叠） -->
           <div v-if="reasoning && !isError" class="reasoning-fold">
             <div class="reasoning-fold-header" @click="showReasoning = !showReasoning">
@@ -122,7 +207,27 @@ const isEmptyContent = computed(() => {
               <span v-if="!showReasoning" class="reasoning-preview">{{ reasoning.slice(-80) }}</span>
               <span class="reasoning-toggle">{{ showReasoning ? '收起 ▲' : '展开 ▼' }}</span>
             </div>
-            <div v-show="showReasoning" class="reasoning-fold-content">{{ reasoning }}</div>
+            <Transition name="fold">
+              <div v-show="showReasoning" class="reasoning-fold-content">{{ reasoning }}</div>
+            </Transition>
+          </div>
+
+          <!-- 工具调用过程（实时日志） -->
+          <div v-if="toolLogs && toolLogs.length > 0" class="tool-calls-section">
+            <div
+              v-for="log in toolLogs"
+              :key="log.id"
+              class="tool-call-item"
+              :class="`is-${log.status}`"
+            >
+              <span class="tool-call-icon">{{ toolStatusIcon(log) }}</span>
+              <span class="tool-call-name">{{ log.name }}</span>
+              <span v-if="toolArgsSummary(log)" class="tool-call-args">{{ toolArgsSummary(log) }}</span>
+              <span class="tool-call-status">{{ toolStatusText(log) }}</span>
+            </div>
+            <div v-if="hasToolStatus" class="tool-status-line">
+              <span class="tool-status-dot" />{{ toolStatus }}
+            </div>
           </div>
 
           <!-- 正常内容 -->
@@ -131,6 +236,7 @@ const isEmptyContent = computed(() => {
             class="message-content"
             v-html="renderedContent"
           />
+          <span v-if="isStreaming && !isEmptyContent" class="cursor-blink">|</span>
 
           <!-- 空内容兜底 -->
           <div v-else-if="!isError && isEmptyContent" class="message-empty">
@@ -379,6 +485,162 @@ const isEmptyContent = computed(() => {
   font-size: 13px;
   color: #dc2626;
   line-height: 1.5;
+}
+
+/* ========== 流式状态与中断按钮 ========== */
+.streaming-status {
+  font-size: 12px;
+  color: var(--primary-color);
+  font-weight: 600;
+}
+
+.stop-btn {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+/* 等待首字节时的跳动圆点 */
+.thinking-dots {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 0;
+}
+
+.thinking-dots .dot {
+  width: 8px;
+  height: 8px;
+  background: var(--primary-color);
+  border-radius: 50%;
+  animation: dotBounce 1.4s ease-in-out infinite;
+  opacity: 0.4;
+}
+
+.thinking-dots .dot:nth-child(1) { animation-delay: 0s; }
+.thinking-dots .dot:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots .dot:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes dotBounce {
+  0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
+  40% { opacity: 1; transform: scale(1.15); }
+}
+
+/* 思考折叠框展开/收起平滑过渡 */
+.fold-enter-active,
+.fold-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.fold-enter-from,
+.fold-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* ========== 工具调用过程区域 ========== */
+.tool-calls-section {
+  margin-bottom: 12px;
+  border: 1px solid #e3e6ee;
+  border-radius: 8px;
+  background: #f8f9fc;
+  overflow: hidden;
+  animation: fadeInUp 0.2s ease;
+}
+
+.tool-call-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  font-size: 13px;
+  border-bottom: 1px solid #eceef3;
+}
+
+.tool-call-item:last-child {
+  border-bottom: none;
+}
+
+.tool-call-icon {
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+.tool-call-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+}
+
+.tool-call-args {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-call-status {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.tool-call-item.is-running .tool-call-icon {
+  animation: pulse 1s infinite;
+}
+
+.tool-call-item.is-running .tool-call-status {
+  color: #7c3aed;
+}
+
+.tool-call-item.is-success .tool-call-status {
+  color: #67c23a;
+}
+
+.tool-call-item.is-error .tool-call-status {
+  color: #f56c6c;
+}
+
+.tool-status-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  background: #f3f4f8;
+}
+
+.tool-status-dot {
+  width: 6px;
+  height: 6px;
+  background: #7c3aed;
+  border-radius: 50%;
+  animation: pulse 1s infinite;
+  flex-shrink: 0;
+}
+
+/* 打字光标 */
+.cursor-blink {
+  color: var(--primary-color);
+  font-weight: bold;
+  animation: blink 0.8s infinite;
+  font-size: 16px;
+  line-height: 1;
+}
+
+@keyframes blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
 
 /* ========== Token用量 ========== */

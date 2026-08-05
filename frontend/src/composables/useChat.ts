@@ -21,6 +21,17 @@ const MAX_RETRY = 2
 /** 推理/思考内容前缀标记 */
 const THINKING_PREFIX = '[思考] '
 
+/** 从后端 metadataJson 中解析思考过程（刷新后恢复用） */
+function parseReasoningFromMetadata(metadataJson?: string): string {
+  if (!metadataJson) return ''
+  try {
+    const meta = JSON.parse(metadataJson)
+    return typeof meta?.reasoning === 'string' ? meta.reasoning : ''
+  } catch {
+    return ''
+  }
+}
+
 /** 工具调用日志项（流式过程中实时展示） */
 export interface ToolLogItem {
   id: number
@@ -74,12 +85,6 @@ export function useChat() {
   watch(
     () => reasoningThrottle.displayText.value,
     (text) => { reasoningContent.value = text }
-  )
-
-  // 将节流后的正文渲染为 Markdown 并写入 store
-  watch(
-    () => contentThrottle.displayText.value,
-    (text) => { chatStore.setStreamingContent(renderMarkdown(text)) }
   )
 
   // 渲染 Markdown（经 DOMPurify 清洗，防止 LLM 输出中的恶意 HTML 注入）
@@ -298,6 +303,23 @@ export function useChat() {
       : undefined
     const aiMsgId = retryTarget?.id || Date.now() + 1
 
+    // 流式占位消息：思考→正文→结束全程在同一消息气泡内渲染，结束后原地固化
+    if (retryTarget) {
+      ;(retryTarget as any).isStreaming = true
+    } else {
+      chatStore.addMessage({
+        id: aiMsgId,
+        sessionId: chatStore.currentSessionId || 0,
+        role: 'assistant',
+        content: '',
+        tokenCount: 0,
+        intentType: '',
+        reasoning: '',
+        isStreaming: true,
+        createTime: new Date().toISOString(),
+      } as any)
+    }
+
     // 清除之前的错误
     chatStore.clearMessageError(aiMsgId)
 
@@ -308,6 +330,13 @@ export function useChat() {
     try {
       let fullContent = ''
       let sessionId = requestSessionId
+      /** 将节流缓冲实时同步到流式占位消息（同一气泡持续更新） */
+      function syncStreamingMessage(): void {
+        const msg = chatStore.messages.find(m => m.id === aiMsgId)
+        if (!msg) return
+        ;(msg as any).reasoning = reasoningThrottle.getBuffer()
+        ;(msg as any).content = contentThrottle.getBuffer()
+      }
       const completeMeta = ref<{
         intentType: string
         intentConfidence?: number
@@ -332,6 +361,7 @@ export function useChat() {
               ? chunk.content
               : chunk.content.substring(THINKING_PREFIX.length)
             reasoningThrottle.feed(reasoning)
+            syncStreamingMessage()
             return // 推理内容不展示在主内容区
           }
           // 正文内容：首次到达时标记阶段切换
@@ -341,6 +371,7 @@ export function useChat() {
           fullContent += chunk.content
           // 正文通过节流器展示（全速累积到 fullContent，节流渲染）
           contentThrottle.feed(chunk.content)
+          syncStreamingMessage()
         },
         (response: StreamCompleteEvent) => {
           if (response.sessionId && !sessionId) {
@@ -420,32 +451,18 @@ export function useChat() {
         || (streamedContent ? streamedContent.replace(/<[^>]*>/g, '') : '')
         || '（AI 未返回有效内容）'
 
-      // 如果是重试，替换之前的错误消息
-      if (retryTarget) {
-        chatStore.replaceMessage(aiMsgId, buildAssistantMessage(
-          aiMsgId,
-          sessionId || 0,
-          finalContent,
-          completeMeta.value.intentType,
-          completeMeta.value.tokenUsage,
-          completeMeta.value.intentConfidence,
-          completeMeta.value.taskPlan,
-          toolCalls,
-          reasoningThrottle.getBuffer()
-        ))
-      } else {
-        chatStore.addMessage(buildAssistantMessage(
-          aiMsgId,
-          sessionId || 0,
-          finalContent,
-          completeMeta.value.intentType,
-          completeMeta.value.tokenUsage,
-          completeMeta.value.intentConfidence,
-          completeMeta.value.taskPlan,
-          toolCalls,
-          reasoningThrottle.getBuffer()
-        ))
-      }
+      // 原地固化流式占位消息（思考→正文全程同一气泡，无 DOM 切换）
+      chatStore.replaceMessage(aiMsgId, buildAssistantMessage(
+        aiMsgId,
+        sessionId || 0,
+        finalContent,
+        completeMeta.value.intentType,
+        completeMeta.value.tokenUsage,
+        completeMeta.value.intentConfidence,
+        completeMeta.value.taskPlan,
+        toolCalls,
+        reasoningThrottle.getBuffer()
+      ))
 
       // Older servers provide the session id only in the completion event.
       // The ChatView watcher skips reloads while this request is still active.
@@ -487,14 +504,18 @@ export function useChat() {
           // 从 Markdown 中提取纯文本（简单处理：去掉 HTML 标签）
           const plainText = partialContent.replace(/<[^>]*>/g, '')
           if (plainText.trim()) {
-            chatStore.addMessage(buildAssistantMessage(
+            chatStore.replaceMessage(aiMsgId, buildAssistantMessage(
               aiMsgId,
               sessionId,
               plainText + '\n\n*（已中断）*',
               '',
               undefined
             ))
+          } else {
+            chatStore.setMessages(chatStore.messages.filter(m => m.id !== aiMsgId))
           }
+        } else {
+          chatStore.setMessages(chatStore.messages.filter(m => m.id !== aiMsgId))
         }
         streamingOutput.value = ''
         retryCount.value = 0
@@ -514,12 +535,8 @@ export function useChat() {
         return doSendStream(content, sessionId || requestSessionId, true)
       }
 
-      // 重试次数耗尽，显示错误消息
-      if (retryTarget) {
-        chatStore.replaceMessage(aiMsgId, buildErrorMessage(aiMsgId, sessionId, errorText))
-      } else {
-        chatStore.addMessage(buildErrorMessage(aiMsgId, sessionId, errorText))
-      }
+      // 重试次数耗尽，原地替换为错误消息
+      chatStore.replaceMessage(aiMsgId, buildErrorMessage(aiMsgId, sessionId, errorText))
 
       chatStore.setMessageError(aiMsgId, errorText, true)
       retryCount.value = 0
@@ -589,7 +606,11 @@ export function useChat() {
         || chatStore.loading
       ) return
 
-      chatStore.setMessages((res.data || []) as any)
+      chatStore.setMessages((res.data || []).map((m: any) => ({
+        ...m,
+        // 刷新后从后端 metadataJson 恢复思考过程
+        reasoning: m.reasoning || parseReasoningFromMetadata(m.metadataJson) || '',
+      })) as any)
       // 清除所有历史错误
       chatStore.messageErrors = []
     } catch {

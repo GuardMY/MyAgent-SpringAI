@@ -103,6 +103,8 @@ export interface ChatMessage {
   toolCalls?: ToolCallInfo[]
   /** 思考过程全文（前端流式阶段持久化到消息） */
   reasoning?: string
+  /** 后端消息元数据 JSON（含 reasoning，刷新后恢复用） */
+  metadataJson?: string
   createTime: string
 }
 
