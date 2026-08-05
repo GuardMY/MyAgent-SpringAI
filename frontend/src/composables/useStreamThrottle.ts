@@ -112,7 +112,8 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
     for (let i = 0; i < chunk.length; i += BATCH) {
       codepoints.push(...chunk.slice(i, i + BATCH))
     }
-    if (!timer) {
+    // 空文本不重启 timer（避免无意义空转）
+    if (chunk.length && !timer) {
       // displayText 已经从 0 追上 buffer 后 timer 会停止，
       // 新文本到达时需要重启
       startTimer()
