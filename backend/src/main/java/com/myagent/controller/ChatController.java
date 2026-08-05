@@ -283,8 +283,8 @@ public class ChatController {
         return text
                 .replaceAll("[<＜][|｜]*tool_calls[>＞][\\s\\S]*?[<＜][/／][|｜]*tool_calls[>＞]", "")
                 .replaceAll("[<＜][|｜]*invoke[\\s\\S]*?[<＜][/／][|｜]*invoke[>＞]", "")
-                .replaceAll("[<＜][|｜]*invoke[\\s\\S]*$", "")
-                .replaceAll("[<＜][|｜]*(?:parameter|tool_calls)[\\s\\S]*$", "")
+                .replaceAll("(?m)^[<＜][|｜]*(?:invoke|parameter|tool_calls)[^>\\n]*>[^<\\n]*$", "")
+                .replaceAll("\\n{3,}", "\\n\\n")
                 .trim();
     }
 

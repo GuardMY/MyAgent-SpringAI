@@ -80,10 +80,10 @@ function cleanToolInvokeXml(text: string): string {
     .replace(/[<＜][|｜]*tool_calls[>＞][\s\S]*?[<＜][/／][|｜]*tool_calls[>＞]/g, '')
     // 再移除未包裹的 invoke 块
     .replace(/[<＜][|｜]*invoke[\s\S]*?[<＜][/／][|｜]*invoke[>＞]/g, '')
-    // 未闭合的 invoke 块（流式截断/输出不完整时到达文本末尾）
-    .replace(/[<＜][|｜]*invoke[\s\S]*$/g, '')
-    // 未闭合的 parameter/tool_calls 标签（到文本末尾）
-    .replace(/[<＜][|｜]*(?:parameter|tool_calls)[\s\S]*$/g, '')
+    // 行首未闭合/孤立标签行（行内无闭合标签 <；行首锚定避免误删正文提及）
+    .replace(/^[<＜][|｜]*(?:invoke|parameter|tool_calls)[^>\n]*>[^<\n]*$/gm, '')
+    // 块移除后的多余空行压缩
+    .replace(/\n{3,}/g, '\n\n')
   return cleaned.trim()
 }
 
