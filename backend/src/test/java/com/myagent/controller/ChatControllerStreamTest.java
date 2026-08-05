@@ -44,7 +44,7 @@ class ChatControllerStreamTest {
         when(agentService.processChatStream(eq("42"), eq("default"), eq("Hello"), any()))
                 .thenReturn(new StreamContext(
                         Flux.just("[思考] reason", "answer"),
-                        "CHAT", 0.9, null, "test-model"));
+                        "test-model"));
 
         ChatRequest request = new ChatRequest();
         request.setMessage("Hello");
