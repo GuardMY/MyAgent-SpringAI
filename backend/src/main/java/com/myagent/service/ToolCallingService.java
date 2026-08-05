@@ -286,8 +286,8 @@ public class ToolCallingService {
             break;
         }
 
-        // 达到最大轮次：让 LLM 基于已有上下文与工具结果给出最终回答
-        log.warn("ToolCallingService: max rounds {} reached, asking LLM to summarize with tool results",
+        // 达到工具轮次上限或重复调用终止：让 LLM 基于已有上下文与工具结果给出最终回答
+        log.warn("ToolCallingService: tool loop ended (max rounds {} / duplicate), summarizing with tool results",
                 MAX_TOOL_ROUNDS);
         try {
             LlmParam finalParam = LlmParam.builder()
