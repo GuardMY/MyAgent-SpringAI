@@ -55,13 +55,19 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   /** 浮点余数累积：保证实际速率严格 ≤ maxCharsPerSecond（避免 ceil 超速） */
   let carry = 0
 
+  /** 已展示的 Unicode code point 数（避免按 UTF-16 计数切断 emoji 代理对） */
+  let displayedCount = 0
+
   function startTimer(): void {
     if (timer) return
     isActive.value = true
 
     timer = setInterval(() => {
+      // 按 code point 展开（emoji 等代理对视为 1 个字符）
+      const codepoints = Array.from(buffer)
+
       // 已全部展示完毕
-      if (displayText.value.length >= buffer.length) {
+      if (displayedCount >= codepoints.length) {
         stopTimer()
         return
       }
@@ -72,16 +78,17 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
       const charsToRelease = Math.floor(carry)
       carry -= charsToRelease
 
-      // 计算本次 tick 应展示到的位置
-      const targetLen = Math.min(
-        buffer.length,
-        displayText.value.length + charsToRelease
+      // 计算本次 tick 应展示到的位置（code point 计数）
+      const targetCount = Math.min(
+        codepoints.length,
+        displayedCount + charsToRelease
       )
 
-      if (targetLen === buffer.length) {
+      if (targetCount === codepoints.length) {
         carry = 0
       }
-      displayText.value = buffer.slice(0, targetLen)
+      displayedCount = targetCount
+      displayText.value = codepoints.slice(0, targetCount).join('')
     }, tickMs)
   }
 
@@ -110,11 +117,15 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
     stopTimer()
     buffer = ''
     displayText.value = ''
+    displayedCount = 0
+    carry = 0
   }
 
   /** 立即展示全部缓冲内容 */
   function flush(): void {
     displayText.value = buffer
+    displayedCount = Array.from(buffer).length
+    carry = 0
     stopTimer()
   }
 
