@@ -191,7 +191,8 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
     </template>
 
     <!-- 统一流式输出容器：涵盖 等待→推理→回答 全过程，无 DOM 切换闪烁 -->
-    <div v-if="showStreamingContainer" class="streaming-container">
+    <Transition name="stream-fade">
+      <div v-if="showStreamingContainer" class="streaming-container">
       <div class="streaming-avatar">
         <el-avatar :size="36" :icon="Cpu" style="background: #7c3aed" />
       </div>
@@ -234,9 +235,11 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
             <span v-if="!showReasoning" class="reasoning-preview">{{ reasoningContent.slice(-80) }}</span>
             <span class="reasoning-toggle">{{ showReasoning ? '收起 ▲' : '展开 ▼' }}</span>
           </div>
-          <div v-show="showReasoning" class="reasoning-section-content" ref="thinkingContentRef">
-            {{ reasoningContent }}
-          </div>
+          <Transition name="fold">
+            <div v-show="showReasoning" class="reasoning-section-content" ref="thinkingContentRef">
+              {{ reasoningContent }}
+            </div>
+          </Transition>
         </div>
 
         <!-- 工具调用过程（实时日志） -->
@@ -262,8 +265,9 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
           <div class="message-content" v-html="chatStore.streamingContent" />
           <span class="cursor-blink">|</span>
         </div>
+        </div>
       </div>
-    </div>
+    </Transition>
 
     <!-- 底部锚点 -->
     <div ref="bottomAnchor" />
@@ -419,11 +423,32 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
   40% { opacity: 1; transform: scale(1.15); }
 }
 
+/* 思考卡折叠/展开平滑过渡 */
+.fold-enter-active,
+.fold-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.fold-enter-from,
+.fold-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+/* 流式容器淡出：结束固化到消息时平滑过渡，避免瞬间消失 */
+.stream-fade-leave-active {
+  transition: opacity 0.18s ease;
+}
+
+.stream-fade-leave-to {
+  opacity: 0;
+}
+
 /* ========== 推理/思考区域 — 固定宽度文本框 ========== */
 .reasoning-section {
-  width: 520px;
-  max-width: 92%;
-  margin-bottom: 12px;
+  width: 100%;
+  max-width: 100%;
+  margin-bottom: 8px;
   border: 1px solid #e8d5f5;
   border-radius: 8px;
   background: #faf5ff;
@@ -519,15 +544,11 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
 
 /* ========== 回答内容区域（正文文本框，内嵌于流式容器中） ========== */
 .streaming-content-wrapper {
-  width: 520px;
-  max-width: 92%;
-  border: 1px solid #e3e6ee;
-  border-radius: 8px;
-  background: #fdfdfe;
-  padding: 10px 14px;
+  width: 100%;
+  max-width: 100%;
+  padding: 2px 2px 6px;
   word-break: break-word;
   animation: fadeInUp 0.2s ease;
-  transition: border-color 0.3s ease;
 }
 
 .message-content {
