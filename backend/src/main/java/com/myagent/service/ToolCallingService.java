@@ -270,7 +270,32 @@ public class ToolCallingService {
             break;
         }
 
-        // 达到最大轮次仍未获得文本回复
+        // 达到最大轮次：让 LLM 基于已有上下文与工具结果给出最终回答
+        log.warn("ToolCallingService: max rounds {} reached, asking LLM to summarize with tool results",
+                MAX_TOOL_ROUNDS);
+        try {
+            LlmParam finalParam = LlmParam.builder()
+                    .model(model != null && !model.isBlank() ? model : client.getModelName())
+                    .systemPrompt(systemPrompt)
+                    .messages(new ArrayList<>(conversation))
+                    .temperature(0.3)
+                    .maxTokens(PER_ROUND_MAX_TOKENS)
+                    .build();
+            LlmResponse finalResp = client.chatSync(finalParam);
+            if (finalResp.isSuccess() && finalResp.getContent() != null && !finalResp.getContent().isBlank()) {
+                return ToolCallingResult.builder()
+                        .finalContent(finalResp.getContent())
+                        .totalTokens(totalTokens)
+                        .toolCallRecords(records)
+                        .durationMs(System.currentTimeMillis() - start)
+                        .success(true)
+                        .build();
+            }
+        } catch (Exception e) {
+            log.warn("ToolCallingService: final summary call failed: {}", e.getMessage());
+        }
+
+        // 兜底：总结调用失败时才输出提示文案
         return ToolCallingResult.builder()
                 .finalContent("已达到最大工具调用轮次 (" + MAX_TOOL_ROUNDS + ")，但未获得最终回复。"
                         + "已执行的工具: " + records.stream()
@@ -337,8 +362,9 @@ public class ToolCallingService {
                                       List<Map<String, Object>> toolDefinitions,
                                       AtomicInteger failedTools, AtomicInteger duplicateRounds) {
         if (round >= MAX_TOOL_ROUNDS) {
-            log.warn("Tool stream: max rounds {} reached", MAX_TOOL_ROUNDS);
-            return Flux.just("已达到最大工具调用轮次 (" + MAX_TOOL_ROUNDS + ")，请简化问题后重试。");
+            log.warn("Tool stream: max rounds {} reached, answering with collected tool results", MAX_TOOL_ROUNDS);
+            // 达到轮次上限：让 LLM 基于已有上下文（含各轮工具结果）流式回答，而不是输出错误提示
+            return finalAnswerFlux(client, model, systemPrompt, conversation);
         }
 
         // 工具连续失败过多：跳过工具调用，直接让 LLM 基于已有上下文流式回答
