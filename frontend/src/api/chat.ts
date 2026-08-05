@@ -101,6 +101,8 @@ export interface ChatMessage {
   tokenUsage?: TokenUsage
   taskPlan?: any
   toolCalls?: ToolCallInfo[]
+  /** 思考过程全文（前端流式阶段持久化到消息） */
+  reasoning?: string
   createTime: string
 }
 

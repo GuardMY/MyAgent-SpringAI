@@ -111,7 +111,8 @@ export function useChat() {
     tokenUsage: ChatResponse['tokenUsage'],
     intentConfidence?: number,
     taskPlan?: any,
-    toolCalls?: ToolCallInfo[]
+    toolCalls?: ToolCallInfo[],
+    reasoning?: string
   ) {
     return {
       id,
@@ -125,6 +126,7 @@ export function useChat() {
       intentConfidence,
       taskPlan: taskPlan || null,
       toolCalls: toolCalls && toolCalls.length ? toolCalls : null,
+      reasoning: reasoning || '',
     } as any
   }
 
@@ -428,7 +430,8 @@ export function useChat() {
           completeMeta.value.tokenUsage,
           completeMeta.value.intentConfidence,
           completeMeta.value.taskPlan,
-          toolCalls
+          toolCalls,
+          reasoningThrottle.getBuffer()
         ))
       } else {
         chatStore.addMessage(buildAssistantMessage(
@@ -439,7 +442,8 @@ export function useChat() {
           completeMeta.value.tokenUsage,
           completeMeta.value.intentConfidence,
           completeMeta.value.taskPlan,
-          toolCalls
+          toolCalls,
+          reasoningThrottle.getBuffer()
         ))
       }
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { UserFilled, Cpu, Refresh } from '@element-plus/icons-vue'
@@ -16,11 +16,16 @@ const props = defineProps<{
   messageId?: number
   isError?: boolean
   errorText?: string
+  /** 思考过程全文（流式结束后随消息保留） */
+  reasoning?: string
 }>()
 
 const emit = defineEmits<{
   retry: [messageId: number]
 }>()
+
+/** 思考过程折叠框是否展开（默认折叠） */
+const showReasoning = ref(false)
 
 const chatStore = useChatStore()
 
@@ -109,6 +114,17 @@ const isEmptyContent = computed(() => {
 
         <!-- 消息内容区域 -->
         <div class="message-content-wrapper">
+          <!-- 思考过程折叠框（正文上方保留，默认折叠） -->
+          <div v-if="reasoning && !isError" class="reasoning-fold">
+            <div class="reasoning-fold-header" @click="showReasoning = !showReasoning">
+              <span class="reasoning-icon">🧠</span>
+              <span class="reasoning-label">思考过程</span>
+              <span v-if="!showReasoning" class="reasoning-preview">{{ reasoning.slice(-80) }}</span>
+              <span class="reasoning-toggle">{{ showReasoning ? '收起 ▲' : '展开 ▼' }}</span>
+            </div>
+            <div v-show="showReasoning" class="reasoning-fold-content">{{ reasoning }}</div>
+          </div>
+
           <!-- 正常内容 -->
           <div
             v-if="!isError && !isEmptyContent"
@@ -220,6 +236,72 @@ const isEmptyContent = computed(() => {
   font-size: 11px;
   color: var(--text-placeholder);
   white-space: nowrap;
+}
+
+/* ========== 思考过程折叠框（消息内，正文上方） ========== */
+.reasoning-fold {
+  width: 100%;
+  margin-bottom: 10px;
+  border: 1px solid #e8e8ed;
+  border-radius: 8px;
+  background: #fafafa;
+  overflow: hidden;
+}
+
+.reasoning-fold-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+
+.reasoning-fold-header:hover {
+  background: #f0f0f0;
+}
+
+.reasoning-fold .reasoning-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.reasoning-fold .reasoning-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+/* 折叠时显示尾部预览 */
+.reasoning-fold .reasoning-preview {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.reasoning-fold .reasoning-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.reasoning-fold-content {
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  border-top: 1px dashed #e8e8ed;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
 }
 
 /* ========== 消息内容气泡 ========== */

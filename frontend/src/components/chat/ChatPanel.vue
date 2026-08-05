@@ -5,7 +5,6 @@ import { useChatStore } from '@/stores/chat'
 import { useChat, type ToolLogItem } from '@/composables/useChat'
 import MessageBubble from './MessageBubble.vue'
 import TaskPlanCard from '@/components/agent/TaskPlanCard.vue'
-import IntentBadge from '@/components/agent/IntentBadge.vue'
 
 const emit = defineEmits<{
   retry: [messageId: number]
@@ -168,13 +167,6 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
         v-if="msg.role === 'assistant' && (msg as any).taskPlan"
         :task-plan="(msg as any).taskPlan"
       />
-      <!-- 意图徽章 -->
-      <div v-if="msg.role === 'assistant' && (msg as any).intentType" class="intent-bar">
-        <IntentBadge
-          :intent-type="(msg as any).intentType"
-          :confidence="(msg as any).intentConfidence || 0"
-        />
-      </div>
       <!-- 历史消息的工具调用摘要 -->
       <div
         v-if="msg.role === 'assistant' && messageToolSummary(msg)"
@@ -190,6 +182,7 @@ const hasToolStatus = computed(() => toolStatus.value && toolLogs.value.some(l =
         :token-count="msg.tokenCount"
         :token-usage="(msg as any).tokenUsage"
         :timestamp="msg.createTime"
+        :reasoning="(msg as any).reasoning"
         :is-error="!!chatStore.getMessageError(msg.id)"
         :error-text="chatStore.getMessageError(msg.id)?.errorText"
         :message-id="msg.id"
