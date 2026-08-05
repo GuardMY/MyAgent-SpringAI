@@ -81,7 +81,14 @@ services:
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
       LLM_DEFAULT_PROVIDER: ${LLM_DEFAULT_PROVIDER:-deepseek}
-      JAVA_OPTS: "-Xms256m -Xmx512m"
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_PATH: ${EMBEDDING_PATH:-/embeddings}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+      RAG_EMBEDDING_PROVIDER: ${RAG_EMBEDDING_PROVIDER:-openai-compatible}
+      # JAVA_TOOL_OPTIONS is consumed by the JVM even with the Dockerfile exec-form entrypoint.
+      JAVA_TOOL_OPTIONS: "-Xms256m -Xmx1024m -XX:+ExitOnOutOfMemoryError"
     depends_on:
       mysql:
         condition: service_healthy
@@ -89,6 +96,16 @@ services:
         condition: service_healthy
     networks:
       - myagent-net
+    mem_limit: 1536m
+    pids_limit: 256
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -qO- http://localhost:8080/api/rag/status | grep -q '"ready":true'
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 45s
 
   # ==================== 前端 Nginx ====================
   frontend:
@@ -105,7 +122,8 @@ services:
     ports:
       - "${FRONTEND_PORT:-3001}:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     networks:
       - myagent-net
 

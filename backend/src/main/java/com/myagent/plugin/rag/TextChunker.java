@@ -40,13 +40,19 @@ public class TextChunker {
         if (text == null || text.isEmpty()) {
             return chunks;
         }
+        if (chunkSize <= 0) {
+            throw new IllegalArgumentException("chunkSize must be greater than zero");
+        }
+        if (overlap < 0 || overlap >= chunkSize) {
+            throw new IllegalArgumentException("overlap must be between zero (inclusive) and chunkSize (exclusive)");
+        }
 
         int start = 0;
         int index = 0;
         while (start < text.length()) {
             int end = Math.min(start + chunkSize, text.length());
 
-            // 尽量在自然边界处断开
+            // Prefer a natural boundary while preserving forward progress.
             if (end < text.length()) {
                 int breakPoint = findBreakPoint(text, end);
                 if (breakPoint > start) {
@@ -64,8 +70,12 @@ public class TextChunker {
                     estimateTokens(chunkContent)
             ));
 
-            start = end - overlap;
-            if (start <= 0 || start >= text.length()) break;
+            if (end >= text.length()) {
+                break;
+            }
+
+            int nextStart = end - overlap;
+            start = nextStart > start ? nextStart : end;
             index++;
         }
 

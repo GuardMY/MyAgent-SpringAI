@@ -3,39 +3,47 @@ package com.myagent.plugin.rag.impl;
 import com.myagent.config.RagConfig;
 import com.myagent.plugin.rag.EmbeddingService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.embedding.EmbeddingModel;
-import org.springframework.ai.embedding.EmbeddingRequest;
-import org.springframework.ai.openai.OpenAiEmbeddingOptions;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
 
+import java.net.URI;
+import java.time.Duration;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * Spring AI Embedding 服务实现
+ * OpenAI-compatible embedding service.
  *
- * 通过 Spring AI 的 EmbeddingModel 接口调用 OpenAI 兼容的 Embedding API。
- * 支持切换不同提供商（通过 RagConfig.embedding.provider 配置）。
- *
- * 模型参考:
- * - OpenAI text-embedding-3-small: 1536维, $0.02/1M tokens
- * - OpenAI text-embedding-3-large: 3072维, $0.13/1M tokens
- * - DashScope text-embedding-v2: 1536维
+ * The embedding endpoint is deliberately configured independently of the chat
+ * client because production deployments commonly use different providers.
  */
 @Slf4j
 @Component
 @ConditionalOnProperty(name = "myagent.rag.embedding.provider")
 public class SpringAiEmbeddingService implements EmbeddingService {
 
-    private final EmbeddingModel embeddingModel;
+    private final RestClient restClient;
     private final RagConfig ragConfig;
+    private final URI embeddingEndpoint;
 
-    public SpringAiEmbeddingService(EmbeddingModel embeddingModel, RagConfig ragConfig) {
-        this.embeddingModel = embeddingModel;
+    public SpringAiEmbeddingService(
+            RagConfig ragConfig,
+            @Value("${spring.ai.openai.embedding.api-key:${DEEPSEEK_API_KEY:}}") String apiKey,
+            @Value("${spring.ai.openai.embedding.base-url:https://api.openai.com}") String baseUrl,
+            @Value("${spring.ai.openai.embedding.embeddings-path:/v1/embeddings}") String embeddingsPath) {
         this.ragConfig = ragConfig;
-        log.info("SpringAiEmbeddingService: initialized with model={}, dimension={}",
-                getModelName(), getDimension());
+        this.embeddingEndpoint = buildEndpoint(baseUrl, embeddingsPath);
+        this.restClient = createRestClient(apiKey);
+
+        log.info("SpringAiEmbeddingService: initialized with model={}, dimension={}, endpoint={}",
+                getModelName(), getDimension(), embeddingEndpoint);
     }
 
     @Override
@@ -43,24 +51,7 @@ public class SpringAiEmbeddingService implements EmbeddingService {
         if (text == null || text.isBlank()) {
             return new float[getDimension()];
         }
-        try {
-            var request = new EmbeddingRequest(
-                    List.of(text),
-                    OpenAiEmbeddingOptions.builder()
-                            .withModel(getModelName())
-                            .build());
-            var response = embeddingModel.call(request);
-            var embedding = response.getResult().getOutput();
-            float[] result = new float[embedding.length];
-            int i = 0;
-            for (double v : embedding) {
-                result[i++] = (float) v;
-            }
-            return result;
-        } catch (Exception e) {
-            log.error("SpringAiEmbeddingService: embed failed: {}", e.getMessage(), e);
-            throw new RuntimeException("Embedding 失败: " + e.getMessage(), e);
-        }
+        return embedBatch(List.of(text)).get(0);
     }
 
     @Override
@@ -68,27 +59,36 @@ public class SpringAiEmbeddingService implements EmbeddingService {
         if (texts == null || texts.isEmpty()) {
             return List.of();
         }
+
         try {
-            var request = new EmbeddingRequest(
-                    texts,
-                    OpenAiEmbeddingOptions.builder()
-                            .withModel(getModelName())
-                            .build());
-            var response = embeddingModel.call(request);
-            return response.getResults().stream()
-                    .map(r -> {
-                        var embedding = r.getOutput();
-                        float[] result = new float[embedding.length];
-                        int i = 0;
-                        for (double v : embedding) {
-                            result[i++] = (float) v;
-                        }
-                        return result;
-                    })
+            EmbeddingResponse response = restClient.post()
+                    .uri(embeddingEndpoint)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(new EmbeddingRequest(getModelName(), texts))
+                    .retrieve()
+                    .body(EmbeddingResponse.class);
+
+            if (response == null || response.data() == null || response.data().size() != texts.size()) {
+                int actualSize = response == null || response.data() == null ? 0 : response.data().size();
+                throw new IllegalStateException("Embedding response count mismatch: expected "
+                        + texts.size() + ", got " + actualSize);
+            }
+
+            List<EmbeddingData> ordered = response.data().stream()
+                    .filter(Objects::nonNull)
+                    .sorted(Comparator.comparingInt(data -> data.index() == null ? Integer.MAX_VALUE : data.index()))
+                    .toList();
+
+            if (ordered.size() != texts.size()) {
+                throw new IllegalStateException("Embedding response contains empty records");
+            }
+
+            return ordered.stream()
+                    .map(this::toVector)
                     .collect(Collectors.toList());
         } catch (Exception e) {
-            log.error("SpringAiEmbeddingService: batch embed failed: {}", e.getMessage(), e);
-            throw new RuntimeException("批量 Embedding 失败: " + e.getMessage(), e);
+            log.error("Embedding request failed for {} input(s): {}", texts.size(), e.getMessage());
+            throw new RuntimeException("Embedding failed: " + e.getMessage(), e);
         }
     }
 
@@ -101,4 +101,45 @@ public class SpringAiEmbeddingService implements EmbeddingService {
     public String getModelName() {
         return ragConfig.getEmbedding().getModel();
     }
+
+    private RestClient createRestClient(String apiKey) {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(10));
+        requestFactory.setReadTimeout(Duration.ofSeconds(60));
+
+        return RestClient.builder()
+                .requestFactory(requestFactory)
+                .defaultHeader(HttpHeaders.AUTHORIZATION, "Bearer " + apiKey)
+                .build();
+    }
+
+    private URI buildEndpoint(String baseUrl, String path) {
+        String normalizedBase = baseUrl == null ? "" : baseUrl.replaceAll("/+$", "");
+        String normalizedPath = path == null || path.isBlank() ? "/v1/embeddings"
+                : (path.startsWith("/") ? path : "/" + path);
+        if (normalizedBase.isBlank()) {
+            throw new IllegalArgumentException("Embedding base URL must not be blank");
+        }
+        return URI.create(normalizedBase + normalizedPath);
+    }
+
+    private float[] toVector(EmbeddingData data) {
+        if (data.embedding() == null || data.embedding().size() != getDimension()) {
+            int actualDimension = data.embedding() == null ? 0 : data.embedding().size();
+            throw new IllegalStateException("Embedding vector dimension mismatch: expected "
+                    + getDimension() + ", got " + actualDimension);
+        }
+
+        float[] vector = new float[data.embedding().size()];
+        for (int i = 0; i < data.embedding().size(); i++) {
+            vector[i] = data.embedding().get(i).floatValue();
+        }
+        return vector;
+    }
+
+    private record EmbeddingRequest(String model, List<String> input) {}
+
+    private record EmbeddingResponse(List<EmbeddingData> data) {}
+
+    private record EmbeddingData(Integer index, List<Double> embedding) {}
 }

@@ -1,6 +1,7 @@
 package com.myagent.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.myagent.config.RagConfig;
 import com.myagent.dao.entity.KnowledgeBase;
 import com.myagent.dao.entity.KnowledgeChunk;
 import com.myagent.dao.entity.KnowledgeDocument;
@@ -28,6 +29,7 @@ public class KnowledgeBaseService {
     private final KnowledgeBaseMapper kbMapper;
     private final KnowledgeDocumentMapper docMapper;
     private final KnowledgeChunkMapper chunkMapper;
+    private final RagConfig ragConfig;
 
     /**
      * 创建知识库
@@ -40,8 +42,8 @@ public class KnowledgeBaseService {
         if (kb.getChunkOverlap() == null || kb.getChunkOverlap() < 0) {
             kb.setChunkOverlap(50);
         }
-        if (kb.getEmbeddingModel() == null) {
-            kb.setEmbeddingModel("text-embedding-3-small");
+        if (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank()) {
+            kb.setEmbeddingModel(ragConfig.getEmbedding().getModel());
         }
         kb.setDocCount(0);
         kb.setChunkCount(0);

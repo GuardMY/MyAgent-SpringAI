@@ -28,6 +28,16 @@ spring:
           model: ${DEEPSEEK_MODEL:deepseek-chat}
           temperature: 0.7
           max-tokens: 4096
+      # Keep embeddings independent from the OpenAI-compatible chat endpoint.
+      embedding:
+        # The RAG service owns the OpenAI-compatible HTTP client below.
+        enabled: false
+        api-key: ${EMBEDDING_API_KEY:}
+        base-url: ${EMBEDDING_BASE_URL:https://api.openai.com/v1}
+        embeddings-path: ${EMBEDDING_PATH:/embeddings}
+        options:
+          model: ${EMBEDDING_MODEL:text-embedding-3-small}
+          dimensions: ${EMBEDDING_DIMENSIONS:1536}
 
 myagent:
   # Auth
@@ -47,9 +57,9 @@ myagent:
   # RAG
   rag:
     embedding:
-      provider: ${RAG_EMBEDDING_PROVIDER:openai}
-      model: ${RAG_EMBEDDING_MODEL:text-embedding-3-small}
-      dimension: 1536
+      provider: ${RAG_EMBEDDING_PROVIDER:openai-compatible}
+      model: ${EMBEDDING_MODEL:text-embedding-3-small}
+      dimension: ${EMBEDDING_DIMENSIONS:1536}
     chunk:
       default-size: 500
       default-overlap: 50
@@ -59,8 +69,9 @@ myagent:
       max-top-k: 20
       similarity-threshold: 0.7
     redis:
-      index-name: idx:rag_chunks
-      key-prefix: "rag:chunk:"
+      # A new versioned prefix avoids mixing 1024-dimension vectors with old 1536-dimension data.
+      index-name: ${RAG_REDIS_INDEX_NAME:idx:rag_chunks_v2}
+      key-prefix: ${RAG_REDIS_KEY_PREFIX:rag:v2:chunk:}
 
   # ─── Tool System (Docker 环境) ──────────────────────────────
   tool:
@@ -87,3 +98,8 @@ logging:
   level:
     com.myagent: INFO
     org.springframework.ai: INFO
+
+# Do not emit SQL parameters (including provider API keys) into container logs.
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl

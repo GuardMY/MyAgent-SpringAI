@@ -49,6 +49,16 @@ public interface VectorStore {
     List<SearchResult> hybridSearch(float[] queryVector, String keyword, int topK);
 
     /**
+     * Hybrid search with metadata filtering.
+     *
+     * The default preserves compatibility for existing VectorStore implementations.
+     */
+    default List<SearchResult> hybridSearch(float[] queryVector, String keyword, int topK,
+                                            Map<String, String> filter) {
+        return hybridSearch(queryVector, keyword, topK);
+    }
+
+    /**
      * 删除向量记录
      * @param id 记录ID
      */

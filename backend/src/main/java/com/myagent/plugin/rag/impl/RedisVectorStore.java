@@ -43,6 +43,7 @@ public class RedisVectorStore implements VectorStore {
 
     @Override
     public void insert(String id, float[] vector, Map<String, String> metadata) {
+        validateVector(vector, "insert");
         String key = keyPrefix + id;
         byte[] keyBytes = key.getBytes(StandardCharsets.UTF_8);
 
@@ -74,21 +75,12 @@ public class RedisVectorStore implements VectorStore {
     @Override
     public List<SearchResult> search(float[] queryVector, int topK, Map<String, String> filter) {
         int k = Math.max(1, Math.min(topK, ragConfig.getRetrieval().getMaxTopK()));
-        double threshold = ragConfig.getRetrieval().getSimilarityThreshold();
+        validateVector(queryVector, "search");
         byte[] blob = floatsToBytes(queryVector);
 
         try {
-            String filterStr = buildFilter(filter);
-
-            Query q = new Query(filterStr.isEmpty() ? "*" : filterStr);
-            q.addParam("vec", blob);
-            q.addParam("K", k);
-            q.limit(0, k);
-            q.dialect(2);
-
-            var sr = jedis.ftSearch(indexName, q);
-            return convertResults(sr, threshold);
-
+            return executeKnnQuery(buildFilter(filter), blob, k,
+                    ragConfig.getRetrieval().getSimilarityThreshold());
         } catch (Exception e) {
             log.error("RedisVectorStore: search failed: {}", e.getMessage(), e);
             return List.of();
@@ -97,24 +89,23 @@ public class RedisVectorStore implements VectorStore {
 
     @Override
     public List<SearchResult> hybridSearch(float[] queryVector, String keyword, int topK) {
+        return hybridSearch(queryVector, keyword, topK, null);
+    }
+
+    @Override
+    public List<SearchResult> hybridSearch(float[] queryVector, String keyword, int topK,
+                                           Map<String, String> filter) {
         int k = Math.max(1, Math.min(topK, ragConfig.getRetrieval().getMaxTopK()));
-        double threshold = ragConfig.getRetrieval().getSimilarityThreshold();
+        validateVector(queryVector, "hybrid search");
         byte[] blob = floatsToBytes(queryVector);
 
         try {
-            String textFilter = (keyword != null && !keyword.isBlank())
+            String keywordFilter = (keyword != null && !keyword.isBlank())
                     ? "@content:" + escapeQuery(keyword)
-                    : "*";
-
-            Query q = new Query(textFilter);
-            q.addParam("vec", blob);
-            q.addParam("K", k);
-            q.limit(0, k);
-            q.dialect(2);
-
-            var sr = jedis.ftSearch(indexName, q);
-            return convertResults(sr, threshold);
-
+                    : "";
+            String filterStr = joinFilters(buildFilter(filter), keywordFilter);
+            // A lexical keyword match is intentional evidence of relevance.
+            return executeKnnQuery(filterStr, blob, k, -1.0);
         } catch (Exception e) {
             log.error("RedisVectorStore: hybrid search failed: {}", e.getMessage(), e);
             return List.of();
@@ -173,12 +164,12 @@ public class RedisVectorStore implements VectorStore {
                     FTCreateParams.createParams()
                             .on(IndexDataType.HASH)
                             .addPrefix(keyPrefix),
-                    TextField.of("$.content").as("content"),
-                    TagField.of("$.kb_id").as("kb_id"),
-                    TagField.of("$.doc_id").as("doc_id"),
-                    NumericField.of("$.chunk_index").as("chunk_index"),
+                    TextField.of("content").as("content"),
+                    TagField.of("kb_id").as("kb_id"),
+                    TagField.of("doc_id").as("doc_id"),
+                    NumericField.of("chunk_index").as("chunk_index"),
                     VectorField.builder()
-                            .fieldName("$.vector")
+                            .fieldName("vector")
                             .as("vector")
                             .algorithm(VectorField.VectorAlgorithm.HNSW)
                             .addAttribute("TYPE", "FLOAT32")
@@ -190,6 +181,27 @@ public class RedisVectorStore implements VectorStore {
         } catch (Exception e) {
             log.warn("RedisVectorStore: failed to create index (may already exist): {}",
                     e.getMessage());
+        }
+    }
+
+    private List<SearchResult> executeKnnQuery(String filter, byte[] blob, int k, double threshold) {
+        String scopedQuery = filter == null || filter.isBlank() ? "*" : "(" + filter + ")";
+        Query query = new Query(scopedQuery + "=>[KNN $K @vector $vec AS __vector_score]");
+        query.addParam("vec", blob);
+        query.addParam("K", k);
+        query.limit(0, k);
+        query.returnFields("content", "kb_id", "doc_id", "chunk_index", "__vector_score");
+        query.dialect(2);
+
+        var searchResult = jedis.ftSearch(indexName, query);
+        return convertResults(searchResult, threshold);
+    }
+
+    private void validateVector(float[] vector, String operation) {
+        if (vector == null || vector.length != dimension) {
+            int actualDimension = vector == null ? 0 : vector.length;
+            throw new IllegalArgumentException("RAG " + operation + " vector dimension mismatch: expected "
+                    + dimension + ", got " + actualDimension);
         }
     }
 
@@ -223,6 +235,14 @@ public class RedisVectorStore implements VectorStore {
             parts.add("@doc_id:{" + filter.get("doc_id") + "}");
         }
         return String.join(" ", parts);
+    }
+
+    private String joinFilters(String... filters) {
+        return Arrays.stream(filters)
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(value -> !value.isBlank() && !"*".equals(value))
+                .collect(Collectors.joining(" "));
     }
 
     /**

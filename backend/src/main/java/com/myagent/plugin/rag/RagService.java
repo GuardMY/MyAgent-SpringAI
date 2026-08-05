@@ -157,7 +157,7 @@ public class RagService {
         float[] queryVector = embedder.embed(query);
 
         if (keyword != null && !keyword.isBlank()) {
-            return store.hybridSearch(queryVector, keyword, topK);
+            return store.hybridSearch(queryVector, keyword, topK, filter);
         }
         return store.search(queryVector, topK, filter);
     }
