@@ -45,7 +45,10 @@ public class ToolCallingService {
     private final ObjectMapper objectMapper;
 
     /** 工具调用最大轮次 (防止无限循环) */
-    private static final int MAX_TOOL_ROUNDS = 10;
+    private static final int MAX_TOOL_ROUNDS = 5;
+
+    /** 相同工具调用序列连续出现达到该次数时强制终止（防止模型反复搜索同一查询） */
+    private static final int MAX_DUPLICATE_ROUNDS = 2;
 
     /** 连续工具失败上限：超过后跳过工具直接回答（避免外部服务不可用时反复重试） */
     private static final int MAX_CONSECUTIVE_TOOL_FAILURES = 3;
@@ -322,7 +325,8 @@ public class ToolCallingService {
 
         // 连续工具失败计数：失败过多时跳过工具直接回答，避免长时间无意义重试
         AtomicInteger failedTools = new AtomicInteger(0);
-        return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools);
+        return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
+                new AtomicInteger(0));
     }
 
     /**
@@ -331,7 +335,7 @@ public class ToolCallingService {
     private Flux<String> runToolRound(BaseLlmClient client, String model, String systemPrompt,
                                       List<Map<String, String>> conversation, int round,
                                       List<Map<String, Object>> toolDefinitions,
-                                      AtomicInteger failedTools) {
+                                      AtomicInteger failedTools, AtomicInteger duplicateRounds) {
         if (round >= MAX_TOOL_ROUNDS) {
             log.warn("Tool stream: max rounds {} reached", MAX_TOOL_ROUNDS);
             return Flux.just("已达到最大工具调用轮次 (" + MAX_TOOL_ROUNDS + ")，请简化问题后重试。");
@@ -368,6 +372,19 @@ public class ToolCallingService {
                 ? response.getToolCalls()
                 : parseXmlToolCalls(response.getContent());
         if (!toolCalls.isEmpty()) {
+            // 重复工具调用检测：与上一轮完全相同的调用序列连续出现时终止循环，
+            // 让 LLM 基于已有工具结果直接回答（避免同一查询反复搜索）
+            if (isDuplicateToolCalls(conversation, toolCalls)) {
+                duplicateRounds.incrementAndGet();
+                log.warn("Tool stream: duplicate tool calls round {}, count={}",
+                        round + 1, duplicateRounds.get());
+                if (duplicateRounds.get() >= MAX_DUPLICATE_ROUNDS) {
+                    log.warn("Tool stream: duplicate tool calls exceeded limit, answering directly");
+                    return finalAnswerFlux(client, model, systemPrompt, conversation);
+                }
+            } else {
+                duplicateRounds.set(0);
+            }
             log.info("ToolCallingService stream round {}: {} tool calls requested",
                     round + 1, toolCalls.size());
 
@@ -463,6 +480,33 @@ public class ToolCallingService {
                 .replaceAll("(?m)^[<＜][|｜]*(?:invoke|parameter|tool_calls)[^>\\n]*>[^<\\n]*$", "")
                 .replaceAll("\\n{3,}", "\\n\\n")
                 .trim();
+    }
+
+    /**
+     * 检测当前轮工具调用序列是否与对话历史中上一轮的调用序列完全相同。
+     * 用于终止模型反复调用同一工具/同一参数的循环。
+     */
+    private boolean isDuplicateToolCalls(List<Map<String, String>> conversation,
+                                         List<LlmResponse.ToolCall> toolCalls) {
+        if (toolCalls == null || toolCalls.isEmpty()) {
+            return false;
+        }
+        String current;
+        try {
+            current = objectMapper.writeValueAsString(toolCalls.stream()
+                    .map(tc -> Map.of("name", tc.getName(), "arguments", tc.getArguments()))
+                    .collect(Collectors.toList()));
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+        for (int i = conversation.size() - 1; i >= 0; i--) {
+            Map<String, String> msg = conversation.get(i);
+            if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
+                String previous = msg.get("tool_calls");
+                return previous != null && previous.equals(current);
+            }
+        }
+        return false;
     }
 
     /**
