@@ -56,6 +56,8 @@ public class AgentService {
             5. 使用工具时，一旦获得足够信息，请立即基于工具结果回答，不要反复调用工具
             6. 同一问题最多调用 2~3 次工具；如果工具结果已经覆盖所需信息，直接给出最终回答
             7. 回答正文中不要输出 <invoke>、<tool_calls>、<parameter> 等工具调用标记，工具调用由系统处理
+            8. 工具调用成功仅代表请求完成。对于实时事实，只能依据工具结果中直接支持该事实的内容作答；
+               如果检索结果证据不足，应如实说明无法验证，不能以训练截止日期或旧知识推断事件尚未发生
             """;
 
     /**
@@ -87,9 +89,7 @@ public class AgentService {
                     toolCallingService.hasAvailableTools());
 
             // 将上下文中已有消息转为对话历史
-            List<Map<String, String>> chatHistory = contextResult.getMessages().stream()
-                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
-                    .collect(Collectors.toList());
+            List<Map<String, String>> chatHistory = toLlmMessages(contextResult, false);
 
             // 执行工具调用编排
             ToolCallingResult toolResult = toolCallingService.executeWithTools(
@@ -107,6 +107,9 @@ public class AgentService {
                                     ? record.getArguments().toString() : "{}")
                             .success(record.isSuccess())
                             .durationMs(record.getDurationMs())
+                            .evidenceFound(metadataBoolean(record.getMetadata(), "evidenceFound"))
+                            .resultCount(metadataInteger(record.getMetadata(), "resultCount"))
+                            .relevantCount(metadataInteger(record.getMetadata(), "relevantCount"))
                             .build());
                     log.info("Tool call: {} (success={}, {}ms)",
                             record.getToolName(), record.isSuccess(), record.getDurationMs());
@@ -120,9 +123,7 @@ public class AgentService {
 
         } else {
             // ─── 普通对话模式 (无工具) ──────────────────────────
-            List<Map<String, String>> messages = contextResult.getMessages().stream()
-                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
-                    .collect(Collectors.toList());
+            List<Map<String, String>> messages = toLlmMessages(contextResult, true);
 
             LlmParam param = LlmParam.builder()
                     .model(effectiveModel)
@@ -201,9 +202,7 @@ public class AgentService {
             // 保存用户消息到短期记忆
             memoryManager.saveMessage(sessionId, "user", message);
 
-            List<Map<String, String>> messages = contextResult.getMessages().stream()
-                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
-                    .collect(Collectors.toList());
+            List<Map<String, String>> messages = toLlmMessages(contextResult, true);
 
             LlmParam param = LlmParam.builder()
                     .model(effectiveModel)
@@ -242,9 +241,7 @@ public class AgentService {
             log.info("Tool-calling mode in stream: true streaming orchestration");
             memoryManager.saveMessage(sessionId, "user", message);
 
-            List<Map<String, String>> messages = contextResult.getMessages().stream()
-                    .map(m -> Map.of("role", m.getRole(), "content", (String) m.getContent()))
-                    .collect(Collectors.toList());
+            List<Map<String, String>> messages = toLlmMessages(contextResult, false);
 
             // 累积完整响应（仅正文），流式结束后写入记忆
             StringBuilder streamContent = new StringBuilder();
@@ -266,6 +263,39 @@ public class AgentService {
         }
 
         return new StreamContext(contentFlux, effectiveModel);
+    }
+
+    /**
+     * ContextManager already places the base system prompt and latest user message in its result.
+     * LlmParam adds the base prompt separately, while ToolCallingService adds the latest message,
+     * so strip those two entries selectively to avoid duplicate instructions and duplicate questions.
+     */
+    private List<Map<String, String>> toLlmMessages(ContextManager.ContextResult contextResult,
+                                                    boolean includeLatestMessage) {
+        return contextResult.getMessages().stream()
+                .filter(message -> !"system_prompt".equals(message.getSource()))
+                .filter(message -> includeLatestMessage || !"latest".equals(message.getSource()))
+                .map(message -> {
+                    Map<String, String> mapped = new LinkedHashMap<>();
+                    mapped.put("role", message.getRole());
+                    mapped.put("content", message.getContent() == null ? "" : message.getContent());
+                    return mapped;
+                })
+                .collect(Collectors.toList());
+    }
+
+    private Boolean metadataBoolean(Map<String, Object> metadata, String key) {
+        if (metadata == null || !(metadata.get(key) instanceof Boolean value)) {
+            return null;
+        }
+        return value;
+    }
+
+    private Integer metadataInteger(Map<String, Object> metadata, String key) {
+        if (metadata == null || !(metadata.get(key) instanceof Number value)) {
+            return null;
+        }
+        return value.intValue();
     }
 
     /**

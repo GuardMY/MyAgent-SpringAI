@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -92,11 +93,14 @@ public class ToolController {
         }
         ToolExecutor.ToolResult result = toolRegistry.executeTool(name, parameters);
         if (result.success()) {
-            return ApiResponse.success(Map.of(
-                    "tool", name,
-                    "result", result.content(),
-                    "duration_ms", result.durationMs()
-            ));
+            Map<String, Object> data = new LinkedHashMap<>();
+            data.put("tool", name);
+            data.put("result", result.content());
+            data.put("duration_ms", result.durationMs());
+            if (!result.metadata().isEmpty()) {
+                data.put("metadata", result.metadata());
+            }
+            return ApiResponse.success(data);
         } else {
             return ApiResponse.error(500, result.errorMessage());
         }

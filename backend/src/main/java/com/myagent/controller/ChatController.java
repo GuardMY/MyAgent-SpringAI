@@ -1,5 +1,6 @@
 package com.myagent.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.dao.dto.ChatRequest;
@@ -25,6 +26,8 @@ import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -128,6 +131,9 @@ public class ChatController {
         StringBuffer fullContent = new StringBuffer();
         // 累积思考过程（[思考] 前缀 chunk），随消息持久化以便刷新后保留
         StringBuffer fullReasoning = new StringBuffer();
+        // Keep a compact, user-visible record of completed tool calls so the evidence state remains
+        // available after a page refresh. Tool result bodies are intentionally not persisted here.
+        List<Map<String, Object>> completedToolCalls = Collections.synchronizedList(new ArrayList<>());
         final Long finalSessionId = sessionId;
         final ChatSession finalCreatedSession = createdSession;
         Flux<String> contentEvents = ctx.getContentFlux()
@@ -141,20 +147,22 @@ public class ChatController {
                     }
                     if (chunk.startsWith(ToolCallingService.EVENT_PREFIX)) {
                         // tool_call / tool_result / status 事件：JSON 已由 ToolCallingService 构造，直接透传
-                        return chunk.substring(ToolCallingService.EVENT_PREFIX.length());
+                        String eventJson = chunk.substring(ToolCallingService.EVENT_PREFIX.length());
+                        collectCompletedToolCall(eventJson, completedToolCalls);
+                        return eventJson;
                     }
                     fullContent.append(chunk);
                     return buildChunkEvent("content", chunk);
                 })
                 .doOnComplete(() -> persistStreamedMessage(
                         finalSessionId, fullContent.toString(), "complete",
-                        fullReasoning.toString()))
+                        fullReasoning.toString(), completedToolCalls))
                 .doOnError(error -> persistStreamedMessage(
                         finalSessionId, fullContent.toString(), "error",
-                        fullReasoning.toString()))
+                        fullReasoning.toString(), completedToolCalls))
                 .doOnCancel(() -> persistStreamedMessage(
                         finalSessionId, fullContent.toString(), "cancel",
-                        fullReasoning.toString()));
+                        fullReasoning.toString(), completedToolCalls));
 
         // The client needs the id before the first LLM token so a newly
         // created conversation can appear in the sidebar immediately.
@@ -251,17 +259,26 @@ public class ChatController {
     }
 
     private void persistStreamedMessage(Long sessionId, String content, String signal,
-                                        String reasoning) {
+                                        String reasoning, List<Map<String, Object>> completedToolCalls) {
         if (content.isEmpty()) {
             log.warn("Stream completed with empty content: session={}, signal={}", sessionId, signal);
             return;
         }
         String metadataJson = null;
+        Map<String, Object> metadata = new LinkedHashMap<>();
         if (reasoning != null && !reasoning.isEmpty()) {
+            metadata.put("reasoning", reasoning);
+        }
+        if (completedToolCalls != null && !completedToolCalls.isEmpty()) {
+            synchronized (completedToolCalls) {
+                metadata.put("toolCalls", new ArrayList<>(completedToolCalls));
+            }
+        }
+        if (!metadata.isEmpty()) {
             try {
-                metadataJson = OBJECT_MAPPER.writeValueAsString(Map.of("reasoning", reasoning));
+                metadataJson = OBJECT_MAPPER.writeValueAsString(metadata);
             } catch (Exception e) {
-                log.warn("Failed to serialize reasoning metadata: session={}", sessionId);
+                log.warn("Failed to serialize streamed message metadata: session={}", sessionId);
             }
         }
         // 清理 LLM 偶发输出的 XML 工具调用文本，避免原始格式持久化到 DB
@@ -272,6 +289,34 @@ public class ChatController {
                     sessionId, cleanContent.length(), signal);
         } catch (Exception e) {
             log.error("Failed to save streamed message: session={}", sessionId, e);
+        }
+    }
+
+    private void collectCompletedToolCall(String eventJson, List<Map<String, Object>> completedToolCalls) {
+        try {
+            JsonNode event = OBJECT_MAPPER.readTree(eventJson);
+            if (!"tool_result".equals(event.path("type").asText())) {
+                return;
+            }
+            Map<String, Object> toolCall = new LinkedHashMap<>();
+            toolCall.put("toolName", event.path("name").asText("unknown"));
+            toolCall.put("success", event.path("success").asBoolean(false));
+            toolCall.put("durationMs", event.path("durationMs").asLong(0));
+            if (event.has("round") && event.get("round").canConvertToInt()) {
+                toolCall.put("round", event.get("round").intValue());
+            }
+            if (event.has("evidenceFound") && event.get("evidenceFound").isBoolean()) {
+                toolCall.put("evidenceFound", event.get("evidenceFound").booleanValue());
+            }
+            if (event.has("resultCount") && event.get("resultCount").canConvertToInt()) {
+                toolCall.put("resultCount", event.get("resultCount").intValue());
+            }
+            if (event.has("relevantCount") && event.get("relevantCount").canConvertToInt()) {
+                toolCall.put("relevantCount", event.get("relevantCount").intValue());
+            }
+            completedToolCalls.add(toolCall);
+        } catch (Exception e) {
+            log.debug("Failed to collect tool result event for persistence: {}", e.getMessage());
         }
     }
 

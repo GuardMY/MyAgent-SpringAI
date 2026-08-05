@@ -11,13 +11,15 @@ import org.springframework.context.annotation.Configuration;
  * - brave: Brave Search API (免费额度, Claude 同款)
  * - serpapi: SerpAPI (Google 搜索结果)
  * - bing: Bing Web Search API
+ * - bocha: 博查 Web Search API
+ * - zhipu: 智谱 Web Search API
  */
 @Data
 @Configuration
 @ConfigurationProperties(prefix = "myagent.tool.web-search")
 public class WebSearchConfig {
 
-    /** 搜索后端: brave | serpapi | bing */
+    /** 搜索后端: brave | serpapi | bing | bocha | zhipu */
     private String provider = "brave";
 
     /** API Key */

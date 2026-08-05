@@ -166,9 +166,9 @@ myagent:
     # ── Web Search (对标 ChatGPT Browsing / Claude Web Search) ──
     web-search:
       enabled: true
-      provider: brave          # brave | serpapi | bing
+      provider: brave          # brave | bocha | zhipu | serpapi | bing
       api-key: ${WEB_SEARCH_API_KEY:}
-      base-url: https://api.search.brave.com/res/v1/web/search
+      base-url: ${WEB_SEARCH_BASE_URL:https://api.search.brave.com/res/v1/web/search}
       max-results: 10
       timeout: 6000
       safe-search: true

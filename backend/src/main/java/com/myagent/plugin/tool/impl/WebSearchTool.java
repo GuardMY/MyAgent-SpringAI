@@ -6,6 +6,7 @@ import com.myagent.config.WebSearchConfig;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -19,7 +20,7 @@ import java.util.regex.Pattern;
 /**
  * Web搜索工具 — 对标 ChatGPT Browsing / Claude Web Search / Perplexity
  *
- * 支持多搜索后端 (Brave / SerpAPI / Bing)，自动降级。
+ * 支持多搜索后端 (Brave / SerpAPI / Bing / Bocha / Zhipu)，自动降级。
  * 搜索结果经过格式化，适合直接注入 LLM 上下文。
  */
 @Slf4j
@@ -32,18 +33,44 @@ public class WebSearchTool implements ToolExecutor {
     private final ObjectMapper objectMapper;
 
     private static final String NAME = "web_search";
+    private static final String BRAVE_BASE_URL = "https://api.search.brave.com/res/v1/web/search";
+    private static final Map<String, String> DEFAULT_PROVIDER_BASE_URLS = Map.of(
+            "brave", BRAVE_BASE_URL,
+            "serpapi", "https://serpapi.com",
+            "bing", "https://api.bing.microsoft.com/v7.0/search",
+            "bocha", "https://api.bochaai.com/v1/web-search",
+            "zhipu", "https://open.bigmodel.cn/api/paas/v4/web_search"
+    );
+    private static final List<String> NON_FINAL_OUTCOME_MARKERS = List.of(
+            "预测", "前瞻", "赛程", "抽签", "预选赛", "资格赛", "门票", "赔率", "模拟",
+            "prediction", "preview", "schedule", "fixture", "qualif", "draw", "ticket", "odds");
+    private static final List<String> OUTCOME_SIGNALS = List.of(
+            "夺冠", "战胜", "击败", "捧杯", "加冕", "赢得", "取胜", "获胜",
+            "defeated", "beat", "won", "wins", "lifted", "crowned", "victory");
+    private static final Pattern SCORE_PATTERN = Pattern.compile(
+            "(?<!\\d)\\d{1,2}\\s*(?:[-:：]|比)\\s*\\d{1,2}(?!\\d)");
 
+    @Autowired
     public WebSearchTool(WebSearchConfig config) {
+        this(config, createRestTemplate(config));
+    }
+
+    WebSearchTool(WebSearchConfig config, RestTemplate restTemplate) {
         this.config = config;
-        this.restTemplate = new RestTemplate();
+        this.restTemplate = restTemplate;
+        this.objectMapper = new ObjectMapper();
+    }
+
+    private static RestTemplate createRestTemplate(WebSearchConfig config) {
+        RestTemplate restTemplate = new RestTemplate();
         // 必须显式设置连接/读取超时：RestTemplate 默认无限等待，
         // 外部搜索 API 无响应时会导致整个工具编排挂起、前端长时间无反馈
         int timeoutMs = config.getTimeout() > 0 ? config.getTimeout() : 6000;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(timeoutMs);
         factory.setReadTimeout(timeoutMs);
-        this.restTemplate.setRequestFactory(factory);
-        this.objectMapper = new ObjectMapper();
+        restTemplate.setRequestFactory(factory);
+        return restTemplate;
     }
 
     @Override
@@ -58,13 +85,22 @@ public class WebSearchTool implements ToolExecutor {
             return ToolResult.fail("搜索关键词不能为空", System.currentTimeMillis() - start);
         }
 
-        // 免 Key 自动降级：brave/serpapi/bing 均需 API Key，未配置时
-        // 自动切换 cnbing（cn.bing.com 网页搜索，国内网络可达，无需 Key）
-        String effectiveProvider = config.getProvider().toLowerCase();
+        // Preserve the legacy cnbing fallback for the existing overseas providers. New API-backed
+        // providers fail explicitly without credentials so a selected domestic provider is not
+        // silently replaced by an unreliable HTML scrape.
+        String effectiveProvider = config.getProvider().toLowerCase(Locale.ROOT);
+        boolean degradedProvider = false;
         if ((config.getApiKey() == null || config.getApiKey().isBlank())
-                && ("brave".equals(effectiveProvider) || "serpapi".equals(effectiveProvider) || "bing".equals(effectiveProvider))) {
+                && canDegradeWithoutApiKey(effectiveProvider)) {
             log.warn("WebSearch api-key 未配置，自动切换 cnbing provider（免 Key）");
             effectiveProvider = "cnbing";
+            degradedProvider = true;
+        }
+        if ((config.getApiKey() == null || config.getApiKey().isBlank())
+                && requiresApiKey(effectiveProvider)) {
+            return ToolResult.fail("搜索后端 " + effectiveProvider
+                    + " 需要配置 WEB_SEARCH_API_KEY，未使用网页抓取降级以避免返回不可靠结果。",
+                    System.currentTimeMillis() - start);
         }
 
         try {
@@ -72,6 +108,8 @@ public class WebSearchTool implements ToolExecutor {
                 case "brave" -> searchBrave(query, count);
                 case "serpapi" -> searchSerpApi(query, count);
                 case "bing" -> searchBing(query, count);
+                case "bocha" -> searchBocha(query, count);
+                case "zhipu" -> searchZhipu(query, count);
                 case "cnbing" -> searchCnBing(query, count);
                 default -> {
                     log.warn("Unknown search provider: {}, falling back to cnbing", effectiveProvider);
@@ -79,11 +117,19 @@ public class WebSearchTool implements ToolExecutor {
                 }
             };
 
-            String formatted = formatResults(query, results);
+            SearchAssessment assessment = assessResults(query, results);
+            String formatted = formatResults(query, results, effectiveProvider, degradedProvider, assessment);
             long duration = System.currentTimeMillis() - start;
-            log.info("WebSearch completed: query='{}', results={}, duration={}ms",
-                    query, results.size(), duration);
-            return ToolResult.ok(formatted, duration);
+            log.info("WebSearch completed: query='{}', results={}, relevant={}, evidenceFound={}, duration={}ms",
+                    query, results.size(), assessment.relevantCount(), assessment.evidenceFound(), duration);
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("executionStatus", "completed");
+            metadata.put("provider", effectiveProvider);
+            metadata.put("degraded", degradedProvider);
+            metadata.put("resultCount", results.size());
+            metadata.put("relevantCount", assessment.relevantCount());
+            metadata.put("evidenceFound", assessment.evidenceFound());
+            return ToolResult.ok(formatted, duration, metadata);
 
         } catch (Exception e) {
             log.error("WebSearch failed: query='{}'", query, e);
@@ -98,7 +144,7 @@ public class WebSearchTool implements ToolExecutor {
      * Brave Search API — Claude 同款搜索后端
      */
     private List<SearchResult> searchBrave(String query, int count) {
-        String url = config.getBaseUrl() + "?q=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8)
+        String url = resolveBaseUrl("brave") + "?q=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8)
                 + "&count=" + Math.min(count, 20);
 
         HttpHeaders headers = new HttpHeaders();
@@ -130,7 +176,7 @@ public class WebSearchTool implements ToolExecutor {
      */
     private List<SearchResult> searchSerpApi(String query, int count) {
         String url = String.format("%s/search?q=%s&api_key=%s&num=%d&gl=%s&hl=%s",
-                config.getBaseUrl(),
+                resolveBaseUrl("serpapi"),
                 java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8),
                 config.getApiKey(), Math.min(count, 20), config.getCountry(), config.getLanguage());
 
@@ -153,7 +199,7 @@ public class WebSearchTool implements ToolExecutor {
      * Bing Web Search API
      */
     private List<SearchResult> searchBing(String query, int count) {
-        String url = config.getBaseUrl() + "?q=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8)
+        String url = resolveBaseUrl("bing") + "?q=" + java.net.URLEncoder.encode(query, java.nio.charset.StandardCharsets.UTF_8)
                 + "&count=" + Math.min(count, 20) + "&mkt=" + config.getLanguage();
 
         HttpHeaders headers = new HttpHeaders();
@@ -176,6 +222,127 @@ public class WebSearchTool implements ToolExecutor {
             }
         }
         return results;
+    }
+
+    /**
+     * 博查 Web Search API。
+     * <p>
+     * 响应的 {@code summary} 是面向大模型生成的长摘要，优先于普通 {@code snippet} 使用。
+     */
+    private List<SearchResult> searchBocha(String query, int count) throws Exception {
+        Map<String, Object> requestBody = new LinkedHashMap<>();
+        requestBody.put("query", query);
+        requestBody.put("freshness", "noLimit");
+        requestBody.put("summary", true);
+        requestBody.put("count", boundedResultCount(count));
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        headers.setBearerAuth(config.getApiKey());
+
+        HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(requestBody), headers);
+        ResponseEntity<JsonNode> resp = restTemplate.exchange(
+                resolveBaseUrl("bocha"), HttpMethod.POST, entity, JsonNode.class);
+
+        List<SearchResult> results = new ArrayList<>();
+        JsonNode body = resp.getBody();
+        if (body == null) {
+            return results;
+        }
+
+        // 公开 API 当前直接返回 webPages；同时兼容网关将结果封装在 data 下的响应。
+        JsonNode webPages = body.path("webPages");
+        if (webPages.isMissingNode()) {
+            webPages = body.path("data").path("webPages");
+        }
+        JsonNode values = webPages.path("value");
+        if (!values.isArray()) {
+            return results;
+        }
+        for (JsonNode result : values) {
+            String snippet = result.path("summary").asText("");
+            if (snippet.isBlank()) {
+                snippet = result.path("snippet").asText("");
+            }
+            results.add(new SearchResult(
+                    result.path("name").asText(""),
+                    result.path("url").asText(""),
+                    snippet
+            ));
+        }
+        return results;
+    }
+
+    /**
+     * 智谱 Web Search API。
+     */
+    private List<SearchResult> searchZhipu(String query, int count) throws Exception {
+        Map<String, Object> requestBody = new LinkedHashMap<>();
+        requestBody.put("search_query", query);
+        requestBody.put("search_engine", "search_std");
+        requestBody.put("search_intent", false);
+        requestBody.put("count", boundedResultCount(count));
+        requestBody.put("content_size", "medium");
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
+        headers.setBearerAuth(config.getApiKey());
+
+        HttpEntity<String> entity = new HttpEntity<>(objectMapper.writeValueAsString(requestBody), headers);
+        ResponseEntity<JsonNode> resp = restTemplate.exchange(
+                resolveBaseUrl("zhipu"), HttpMethod.POST, entity, JsonNode.class);
+
+        List<SearchResult> results = new ArrayList<>();
+        JsonNode body = resp.getBody();
+        if (body == null || !body.path("search_result").isArray()) {
+            return results;
+        }
+        for (JsonNode result : body.path("search_result")) {
+            results.add(new SearchResult(
+                    result.path("title").asText(""),
+                    result.path("link").asText(result.path("url").asText("")),
+                    result.path("content").asText("")
+            ));
+        }
+        return results;
+    }
+
+    private boolean requiresApiKey(String provider) {
+        return DEFAULT_PROVIDER_BASE_URLS.containsKey(provider);
+    }
+
+    private boolean canDegradeWithoutApiKey(String provider) {
+        return "brave".equals(provider) || "serpapi".equals(provider) || "bing".equals(provider);
+    }
+
+    /**
+     * A single configured base URL cannot describe every provider. Preserve an explicitly
+     * configured endpoint (for example, a proxy), but replace the historical Brave default with
+     * the official endpoint for the selected provider.
+     */
+    private String resolveBaseUrl(String provider) {
+        String configuredBaseUrl = config.getBaseUrl();
+        if (configuredBaseUrl == null || configuredBaseUrl.isBlank()) {
+            return DEFAULT_PROVIDER_BASE_URLS.getOrDefault(provider, BRAVE_BASE_URL);
+        }
+
+        String normalizedBaseUrl = trimTrailingSlash(configuredBaseUrl.trim());
+        if (BRAVE_BASE_URL.equals(normalizedBaseUrl)) {
+            return DEFAULT_PROVIDER_BASE_URLS.getOrDefault(provider, BRAVE_BASE_URL);
+        }
+        return normalizedBaseUrl;
+    }
+
+    private String trimTrailingSlash(String value) {
+        return value.length() > 1 && value.endsWith("/")
+                ? value.substring(0, value.length() - 1)
+                : value;
+    }
+
+    private int boundedResultCount(int count) {
+        return Math.max(1, Math.min(count, 20));
     }
 
     /**
@@ -242,11 +409,29 @@ public class WebSearchTool implements ToolExecutor {
     /**
      * 格式化为 LLM 友好文本 — 对标 Perplexity 的结果呈现方式
      */
-    private String formatResults(String query, List<SearchResult> results) {
-        if (results.isEmpty()) {
-            return "未找到与 \"" + query + "\" 相关的搜索结果。";
-        }
+    private String formatResults(String query, List<SearchResult> results, String provider,
+                                 boolean degradedProvider, SearchAssessment assessment) {
         StringBuilder sb = new StringBuilder();
+        sb.append("## 搜索执行状态\n\n");
+        sb.append("- 执行状态: 请求完成\n");
+        sb.append("- 搜索后端: ").append(provider);
+        if (degradedProvider) {
+            sb.append("（未配置 API Key，使用降级网页抓取）");
+        }
+        sb.append("\n");
+        sb.append("- 返回条目: ").append(results.size()).append("\n");
+        sb.append("- 高相关条目: ").append(assessment.relevantCount()).append("\n");
+        sb.append("- 证据评估: ").append(assessment.evidenceFound()
+                ? "已找到可能直接支持结论的候选来源"
+                : "未找到可直接支持结论的来源").append("\n\n");
+        if (!assessment.evidenceFound()) {
+            sb.append("注意: 本次请求本身已完成，但返回页面不足以验证用户问题的具体结论。"
+                    + "不得仅依据模型旧知识或训练截止日期补充事实。\n\n");
+        }
+        if (results.isEmpty()) {
+            sb.append("未找到与 \"").append(query).append("\" 相关的搜索结果。");
+            return sb.toString();
+        }
         sb.append("## 搜索结果: \"").append(query).append("\"\n\n");
         for (int i = 0; i < results.size(); i++) {
             SearchResult r = results.get(i);
@@ -257,6 +442,96 @@ public class WebSearchTool implements ToolExecutor {
         sb.append("---\n");
         sb.append("共找到 ").append(results.size()).append(" 条相关结果。");
         return sb.toString();
+    }
+
+    /**
+     * A successful HTTP response only proves that the search request completed. Estimate whether
+     * the returned cards are relevant and, for outcome queries, contain an outcome signal rather
+     * than a prediction, schedule, or other pre-event page.
+     */
+    private SearchAssessment assessResults(String query, List<SearchResult> results) {
+        List<QueryTerm> terms = extractQueryTerms(query);
+        if (terms.isEmpty() || results.isEmpty()) {
+            return new SearchAssessment(0, false);
+        }
+
+        int relevantCount = 0;
+        boolean evidenceFound = false;
+        for (SearchResult result : results) {
+            double score = relevanceScore(terms, result);
+            if (score >= 0.55d) {
+                relevantCount++;
+            }
+            if (score >= 0.70d && hasCandidateAnswerEvidence(query, result)) {
+                evidenceFound = true;
+            }
+        }
+        return new SearchAssessment(relevantCount, evidenceFound);
+    }
+
+    private boolean hasCandidateAnswerEvidence(String query, SearchResult result) {
+        if (!isOutcomeQuery(query)) {
+            return true;
+        }
+
+        String resultText = ((result.title() == null ? "" : result.title()) + " "
+                + (result.snippet() == null ? "" : result.snippet())).toLowerCase(Locale.ROOT);
+        if (NON_FINAL_OUTCOME_MARKERS.stream().anyMatch(resultText::contains)) {
+            return false;
+        }
+        return SCORE_PATTERN.matcher(resultText).find()
+                || OUTCOME_SIGNALS.stream().anyMatch(resultText::contains);
+    }
+
+    private boolean isOutcomeQuery(String query) {
+        String normalized = query == null ? "" : query.toLowerCase(Locale.ROOT);
+        return List.of("结果", "赛果", "比分", "冠军", "夺冠", "winner", "champion", "final result", "score")
+                .stream()
+                .anyMatch(normalized::contains);
+    }
+
+    private List<QueryTerm> extractQueryTerms(String query) {
+        Map<String, Double> terms = new LinkedHashMap<>();
+        String normalized = query == null ? "" : query.toLowerCase(Locale.ROOT);
+
+        Matcher latinOrNumber = Pattern.compile("[a-z]{3,}|\\d{4,}").matcher(normalized);
+        while (latinOrNumber.find()) {
+            String term = latinOrNumber.group();
+            // Years occur in many unrelated results, so do not let a date alone establish relevance.
+            terms.put(term, term.matches("\\d{4,}") ? 0.25d : 1.0d);
+        }
+
+        Matcher han = Pattern.compile("[\\p{IsHan}]{2,}").matcher(normalized);
+        while (han.find()) {
+            String text = han.group();
+            terms.putIfAbsent(text, 1.0d);
+            for (int size = 2; size <= 3; size++) {
+                for (int i = 0; i + size <= text.length(); i++) {
+                    terms.putIfAbsent(text.substring(i, i + size), 1.0d);
+                }
+            }
+        }
+
+        return terms.entrySet().stream()
+                .map(entry -> new QueryTerm(entry.getKey(), entry.getValue()))
+                .toList();
+    }
+
+    private double relevanceScore(List<QueryTerm> terms, SearchResult result) {
+        String title = (result.title() == null ? "" : result.title()).toLowerCase(Locale.ROOT);
+        String snippet = (result.snippet() == null ? "" : result.snippet()).toLowerCase(Locale.ROOT);
+        double totalWeight = terms.stream().mapToDouble(QueryTerm::weight).sum();
+        if (totalWeight == 0) {
+            return 0;
+        }
+
+        double matchedWeight = 0;
+        for (QueryTerm term : terms) {
+            if (title.contains(term.text()) || snippet.contains(term.text())) {
+                matchedWeight += term.weight();
+            }
+        }
+        return matchedWeight / totalWeight;
     }
 
     @Override
@@ -305,4 +580,8 @@ public class WebSearchTool implements ToolExecutor {
      * 搜索结果
      */
     private record SearchResult(String title, String url, String snippet) {}
+
+    private record QueryTerm(String text, double weight) {}
+
+    private record SearchAssessment(int relevantCount, boolean evidenceFound) {}
 }

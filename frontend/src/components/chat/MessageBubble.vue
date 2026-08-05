@@ -151,7 +151,13 @@ function toolStatusIcon(log: ToolLogItem): string {
 /** 工具日志状态文本 */
 function toolStatusText(log: ToolLogItem): string {
   if (log.status === 'running') return '执行中...'
-  if (log.status === 'success') return `成功 (${log.durationMs ?? 0}ms)`
+  if (log.status === 'success') {
+    const details = [
+      log.resultCount !== undefined ? `${log.resultCount} 条结果` : undefined,
+      log.durationMs !== undefined ? `${log.durationMs}ms` : undefined,
+    ].filter((detail): detail is string => detail !== undefined)
+    return details.length ? `调用完成 (${details.join('，')})` : '调用完成'
+  }
   return `失败 (${log.durationMs ?? 0}ms)`
 }
 

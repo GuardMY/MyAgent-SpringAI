@@ -32,6 +32,17 @@ function parseReasoningFromMetadata(metadataJson?: string): string {
   }
 }
 
+/** 从后端 metadataJson 中恢复工具调用摘要（刷新后展示检索证据状态） */
+function parseToolCallsFromMetadata(metadataJson?: string): ToolCallInfo[] | undefined {
+  if (!metadataJson) return undefined
+  try {
+    const calls = JSON.parse(metadataJson)?.toolCalls
+    return Array.isArray(calls) ? calls as ToolCallInfo[] : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** 工具调用日志项（流式过程中实时展示） */
 export interface ToolLogItem {
   id: number
@@ -41,6 +52,10 @@ export interface ToolLogItem {
   status: 'running' | 'success' | 'error'
   durationMs?: number
   result?: string
+  evidenceFound?: boolean
+  resultCount?: number
+  relevantCount?: number
+  degraded?: boolean
 }
 
 /** 工具日志自增 ID */
@@ -150,6 +165,9 @@ export function useChat() {
         success: log.status === 'success',
         durationMs: log.durationMs || 0,
         round: log.round,
+        evidenceFound: log.evidenceFound,
+        resultCount: log.resultCount,
+        relevantCount: log.relevantCount,
       }))
     return list.length ? list : undefined
   }
@@ -171,9 +189,15 @@ export function useChat() {
         log.status === 'running' && log.name === event.name && log.round === event.round
       ))
       if (target) {
+        // Evidence relevance is an assessment of the returned pages, not the
+        // outcome of the tool invocation. Preserve it as metadata below.
         target.status = event.success ? 'success' : 'error'
         target.durationMs = event.durationMs
         target.result = event.result
+        target.evidenceFound = event.evidenceFound
+        target.resultCount = event.resultCount
+        target.relevantCount = event.relevantCount
+        target.degraded = event.degraded
       }
       sharedToolStatus.value = ''
     }
@@ -219,7 +243,8 @@ export function useChat() {
         data.intentType || '',
         data.tokenUsage,
         data.intentConfidence,
-        data.taskPlan
+        data.taskPlan,
+        data.toolCalls
       ))
 
       // Append first, then switch the session. ChatView deliberately ignores
@@ -611,6 +636,7 @@ export function useChat() {
         ...m,
         // 刷新后从后端 metadataJson 恢复思考过程
         reasoning: m.reasoning || parseReasoningFromMetadata(m.metadataJson) || '',
+        toolCalls: m.toolCalls || parseToolCallsFromMetadata(m.metadataJson),
       })) as any)
       // 清除所有历史错误
       chatStore.messageErrors = []

@@ -22,6 +22,7 @@ export interface ChatResponse {
   intentConfidence?: number
   tokenUsage?: TokenUsage
   taskPlan?: any
+  toolCalls?: ToolCallInfo[]
   type?: 'complete' | 'error'
   error?: string
 }
@@ -67,6 +68,11 @@ export interface ToolResultEvent {
   success: boolean
   durationMs?: number
   result?: string
+  /** Search request completed, but the returned pages did not directly support an answer. */
+  evidenceFound?: boolean
+  resultCount?: number
+  relevantCount?: number
+  degraded?: boolean
 }
 
 export type ToolEvent = ToolCallEvent | ToolResultEvent
@@ -78,6 +84,9 @@ export interface ToolCallInfo {
   success: boolean
   durationMs: number
   round?: number
+  evidenceFound?: boolean
+  resultCount?: number
+  relevantCount?: number
 }
 
 export interface ChatSession {
@@ -164,6 +173,10 @@ export async function streamMessage(
         success?: unknown
         durationMs?: unknown
         result?: unknown
+        evidenceFound?: unknown
+        resultCount?: unknown
+        relevantCount?: unknown
+        degraded?: unknown
       }
       if (json.type === 'complete' || json.type === 'error') {
         onComplete?.(json as StreamCompleteEvent)
@@ -191,6 +204,10 @@ export async function streamMessage(
           success: json.success !== false,
           durationMs: typeof json.durationMs === 'number' ? json.durationMs : undefined,
           result: typeof json.result === 'string' ? json.result : undefined,
+          evidenceFound: typeof json.evidenceFound === 'boolean' ? json.evidenceFound : undefined,
+          resultCount: typeof json.resultCount === 'number' ? json.resultCount : undefined,
+          relevantCount: typeof json.relevantCount === 'number' ? json.relevantCount : undefined,
+          degraded: typeof json.degraded === 'boolean' ? json.degraded : undefined,
         })
       } else if (json.type === 'status' && typeof json.content === 'string') {
         onStatus?.(json.content)

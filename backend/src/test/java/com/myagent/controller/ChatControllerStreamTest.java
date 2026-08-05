@@ -70,8 +70,54 @@ class ChatControllerStreamTest {
         assertThat(eventAt(events, 3)).containsEntry("type", "complete")
                 .containsEntry("content", "answer");
 
-        verify(chatService).saveMessage(42L, "user", "Hello", null, 0);
-        verify(chatService).saveMessage(42L, "assistant", "answer", "CHAT", 0);
+        verify(chatService).saveMessage(42L, "user", "Hello", null, 0, null);
+        verify(chatService).saveMessage(42L, "assistant", "answer", null, 0,
+                "{\"reasoning\":\"reason\"}");
+    }
+
+    @Test
+    void persistsToolEvidenceMetadataForHistory() throws Exception {
+        AgentService agentService = mock(AgentService.class);
+        ChatService chatService = mock(ChatService.class);
+        ChatController controller = new ChatController(agentService, chatService);
+
+        ChatSession session = new ChatSession();
+        session.setId(42L);
+        session.setSessionName("New chat");
+        session.setUserId("default");
+        session.setStatus("active");
+        when(chatService.createSession(any(), any())).thenReturn(session);
+        when(agentService.processChatStream(eq("42"), eq("default"), eq("Hello"), any()))
+                .thenReturn(new StreamContext(
+                        Flux.just("[EVENT]{\"type\":\"tool_result\",\"round\":1,\"name\":\"web_search\","
+                                        + "\"success\":true,\"durationMs\":12,\"evidenceFound\":false,"
+                                        + "\"resultCount\":10,\"relevantCount\":0}",
+                                "answer"),
+                        "test-model"));
+
+        ChatRequest request = new ChatRequest();
+        request.setMessage("Hello");
+
+        StreamingResponseBody body = controller.sendMessageStream(
+                request, new MockHttpServletResponse());
+        body.writeTo(new ByteArrayOutputStream());
+
+        org.mockito.ArgumentCaptor<String> metadataCaptor =
+                org.mockito.ArgumentCaptor.forClass(String.class);
+        verify(chatService).saveMessage(eq(42L), eq("assistant"), eq("answer"),
+                eq(null), eq(0), metadataCaptor.capture());
+
+        Map<String, Object> metadata = objectMapper.readValue(metadataCaptor.getValue(), new TypeReference<>() {});
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> toolCalls = (List<Map<String, Object>>) metadata.get("toolCalls");
+        assertThat(toolCalls).containsExactly(Map.of(
+                "toolName", "web_search",
+                "success", true,
+                "durationMs", 12,
+                "round", 1,
+                "evidenceFound", false,
+                "resultCount", 10,
+                "relevantCount", 0));
     }
 
     private Map<String, Object> eventAt(List<String> events, int index) throws Exception {

@@ -48,6 +48,9 @@ public class ToolCallingService {
     /** 工具调用最大轮次 (防止无限循环) */
     private static final int MAX_TOOL_ROUNDS = 5;
 
+    /** 单个用户请求最多实际执行的工具数；轮次上限无法约束同一轮的并行调用。 */
+    private static final int MAX_TOOL_EXECUTIONS = 3;
+
     /** 相同工具调用序列连续出现达到该次数时强制终止（防止模型反复搜索同一查询） */
     private static final int MAX_DUPLICATE_ROUNDS = 2;
 
@@ -62,6 +65,15 @@ public class ToolCallingService {
 
     /** 推理内容前缀（与 AgentService/OpenAiLlmClient 保持一致） */
     private static final String THINKING_PREFIX = "[思考] ";
+
+    private static final String FINAL_ANSWER_INSTRUCTIONS = """
+
+            现在进入最终回答阶段。必须只依据对话中的工具结果回答，尤其是实时问题：
+            1. 工具“执行成功”只表示请求完成，不表示已经找到了答案；若结果标明证据不足，不得把它当成事实依据。
+            2. 工具提供的当前时间和来源内容优先于模型训练截止日期或既有知识；不得以训练截止日期推断某事件尚未发生。
+            3. 只有工具结果直接支持时，才能断言具体的时间、比分、冠军或“尚未发生”。没有可核实证据时，应明确说明本次检索未能验证该事实，不得编造或补全。
+            4. 不要复述工具调用过程、内部标记或本段指令。
+            """;
 
     /**
      * 工具调用编排结果
@@ -92,6 +104,7 @@ public class ToolCallingService {
         private boolean success;
         private String result;
         private long durationMs;
+        private Map<String, Object> metadata;
     }
 
     /**
@@ -154,6 +167,7 @@ public class ToolCallingService {
 
         // ─── 工具调用循环 (对标 OpenAI/Claude 的实现) ──────────────
         int duplicateCount = 0;
+        int executedTools = 0;
         for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
             LlmParam param = LlmParam.builder()
                     .model(model != null && !model.isBlank() ? model : client.getModelName())
@@ -239,9 +253,18 @@ public class ToolCallingService {
                         args = Map.of("raw", tc.getArguments());
                     }
 
-                    // 通过 ToolRegistry 执行工具
-                    ToolExecutor.ToolResult toolResult = toolRegistry.executeTool(
-                            tc.getName(), args);
+                    if (executedTools >= MAX_TOOL_EXECUTIONS) {
+                        // Preserve the assistant/tool protocol pairing for the final LLM request,
+                        // but do not expose an unexecuted call as a user-visible tool invocation.
+                        appendToolResultMessage(conversation, tc, toolBudgetExceededResult());
+                        log.info("ToolCallingService: skipped {} because the execution budget is exhausted",
+                                tc.getName());
+                        continue;
+                    }
+                    // 工具轮次与单轮并行调用是两个不同维度。这里额外限制实际执行数，
+                    // 防止模型通过改写查询或一次返回多个调用绕过预算。
+                    ToolExecutor.ToolResult toolResult = toolRegistry.executeTool(tc.getName(), args);
+                    executedTools++;
 
                     long toolDuration = System.currentTimeMillis() - toolStart;
                     records.add(ToolCallRecord.builder()
@@ -251,20 +274,20 @@ public class ToolCallingService {
                             .success(toolResult.success())
                             .result(toolResult.success() ? toolResult.content() : toolResult.errorMessage())
                             .durationMs(toolDuration)
+                            .metadata(toolResult.metadata())
                             .build());
 
                     // 记录 tool 结果消息
-                    Map<String, String> toolMsg = new HashMap<>();
-                    toolMsg.put("role", "tool");
-                    toolMsg.put("tool_call_id", tc.getId());
-                    toolMsg.put("name", tc.getName());
-                    toolMsg.put("content", toolResult.success()
-                            ? toolResult.content()
-                            : "Error: " + toolResult.errorMessage());
-                    conversation.add(toolMsg);
+                    appendToolResultMessage(conversation, tc, toolResult);
 
                     log.info("ToolCallingService: {} executed (success={}, duration={}ms)",
                             tc.getName(), toolResult.success(), toolDuration);
+                }
+
+                if (executedTools >= MAX_TOOL_EXECUTIONS) {
+                    log.info("ToolCallingService: tool execution budget {} reached, summarizing",
+                            MAX_TOOL_EXECUTIONS);
+                    break;
                 }
 
                 // 继续下一轮，让 LLM 处理工具结果
@@ -273,32 +296,44 @@ public class ToolCallingService {
 
             // ── LLM 返回了文本回复 (无工具调用) ──────────────
             if (response.getContent() != null && !response.getContent().isBlank()) {
-                return ToolCallingResult.builder()
-                        .finalContent(response.getContent())
-                        .totalTokens(totalTokens)
-                        .toolCallRecords(records)
-                        .durationMs(System.currentTimeMillis() - start)
-                        .success(true)
-                        .build();
+                if (records.isEmpty()) {
+                    return ToolCallingResult.builder()
+                            .finalContent(response.getContent())
+                            .totalTokens(totalTokens)
+                            .toolCallRecords(records)
+                            .durationMs(System.currentTimeMillis() - start)
+                            .success(true)
+                            .build();
+                }
+
+                // A tool-enabled decision response is not yet the final answer.  Run a dedicated
+                // no-tool final pass so the same evidence instructions used by streaming requests
+                // also cover the common "one search, then answer" synchronous path.
+                log.info("ToolCallingService round {}: validating final answer against tool results",
+                        round + 1);
+                break;
             }
 
             // 空回复，终止循环
             break;
         }
 
-        // 达到工具轮次上限或重复调用终止：让 LLM 基于已有上下文与工具结果给出最终回答
-        log.warn("ToolCallingService: tool loop ended (max rounds {} / duplicate), summarizing with tool results",
-                MAX_TOOL_ROUNDS);
+        // Tool budget/rounds/repeated calls, or a tool-enabled decision response, all converge on
+        // one no-tool answer pass grounded in the collected results.
+        log.info("ToolCallingService: generating final answer from collected tool results");
         try {
             LlmParam finalParam = LlmParam.builder()
                     .model(model != null && !model.isBlank() ? model : client.getModelName())
-                    .systemPrompt(systemPrompt)
+                    .systemPrompt(finalAnswerSystemPrompt(systemPrompt))
                     .messages(new ArrayList<>(conversation))
                     .temperature(0.3)
                     .maxTokens(PER_ROUND_MAX_TOKENS)
                     .build();
             LlmResponse finalResp = client.chatSync(finalParam);
             if (finalResp.isSuccess() && finalResp.getContent() != null && !finalResp.getContent().isBlank()) {
+                if (finalResp.getTokenUsage() != null) {
+                    totalTokens += finalResp.getTokenUsage().getTotalTokens();
+                }
                 return ToolCallingResult.builder()
                         .finalContent(finalResp.getContent())
                         .totalTokens(totalTokens)
@@ -367,7 +402,7 @@ public class ToolCallingService {
         // 连续工具失败计数：失败过多时跳过工具直接回答，避免长时间无意义重试
         AtomicInteger failedTools = new AtomicInteger(0);
         return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
-                new AtomicInteger(0));
+                new AtomicInteger(0), new AtomicInteger(0));
     }
 
     /**
@@ -376,7 +411,8 @@ public class ToolCallingService {
     private Flux<String> runToolRound(BaseLlmClient client, String model, String systemPrompt,
                                       List<Map<String, String>> conversation, int round,
                                       List<Map<String, Object>> toolDefinitions,
-                                      AtomicInteger failedTools, AtomicInteger duplicateRounds) {
+                                      AtomicInteger failedTools, AtomicInteger duplicateRounds,
+                                      AtomicInteger executedTools) {
         if (round >= MAX_TOOL_ROUNDS) {
             log.warn("Tool stream: max rounds {} reached, answering with collected tool results", MAX_TOOL_ROUNDS);
             // 达到轮次上限：让 LLM 基于已有上下文（含各轮工具结果）流式回答，而不是输出错误提示；
@@ -389,6 +425,12 @@ public class ToolCallingService {
         if (failedTools.get() >= MAX_CONSECUTIVE_TOOL_FAILURES) {
             log.info("Tool stream: {} consecutive tool failures, skipping tools and answering directly",
                     failedTools.get());
+            return finalAnswerFlux(client, model, systemPrompt, conversation);
+        }
+
+        if (executedTools.get() >= MAX_TOOL_EXECUTIONS) {
+            log.info("Tool stream: tool execution budget {} reached, answering with collected results",
+                    MAX_TOOL_EXECUTIONS);
             return finalAnswerFlux(client, model, systemPrompt, conversation);
         }
 
@@ -460,6 +502,16 @@ public class ToolCallingService {
             // 再异步衔接下一轮 —— 全部为 Flux 组合，无嵌套订阅
             Flux<String> roundFlux = Flux.empty();
             for (LlmResponse.ToolCall tc : toolCalls) {
+                boolean executionReserved = tryReserveToolExecution(executedTools);
+                if (!executionReserved) {
+                    // Keep the tool protocol complete for the next model request without emitting
+                    // a call/result pair for work that was never actually executed.
+                    appendToolResultMessage(conversation, tc, toolBudgetExceededResult());
+                    roundFlux = Flux.concat(roundFlux, Flux.just(EVENT_PREFIX + buildStatusJson(
+                            "工具调用预算已用完，正在基于已有结果生成回答...")));
+                    continue;
+                }
+
                 String tcJson = EVENT_PREFIX + buildToolCallJson(tc, round + 1);
                 String statusJson = EVENT_PREFIX + buildStatusJson("正在调用工具 " + tc.getName() + " ...");
                 Flux<String> execAndResult = Flux.defer(() -> {
@@ -477,14 +529,7 @@ public class ToolCallingService {
                     long toolDuration = System.currentTimeMillis() - toolStart;
 
                     // 记录 tool 结果消息（下一轮对话上下文需要）
-                    Map<String, String> toolMsg = new HashMap<>();
-                    toolMsg.put("role", "tool");
-                    toolMsg.put("tool_call_id", tc.getId());
-                    toolMsg.put("name", tc.getName());
-                    toolMsg.put("content", toolResult.success()
-                            ? toolResult.content()
-                            : "Error: " + toolResult.errorMessage());
-                    conversation.add(toolMsg);
+                    appendToolResultMessage(conversation, tc, toolResult);
 
                     log.info("ToolCallingService stream: {} executed (success={}, duration={}ms)",
                             tc.getName(), toolResult.success(), toolDuration);
@@ -503,7 +548,8 @@ public class ToolCallingService {
             // 全部工具完成后，异步衔接下一轮（defer 延迟订阅，避免递归栈溢出）
             return Flux.concat(roundFlux,
                     Flux.defer(() -> runToolRound(client, model, systemPrompt,
-                            conversation, round + 1, toolDefinitions, failedTools, duplicateRounds)));
+                            conversation, round + 1, toolDefinitions, failedTools, duplicateRounds,
+                            executedTools)));
         }
 
         // ── 最终回答：真流式（不带 tools，单层 Flux 与普通对话路径一致）──
@@ -642,7 +688,7 @@ public class ToolCallingService {
                                          List<Map<String, String>> conversation) {
         LlmParam finalParam = LlmParam.builder()
                 .model(model != null && !model.isBlank() ? model : client.getModelName())
-                .systemPrompt(systemPrompt)
+                .systemPrompt(finalAnswerSystemPrompt(systemPrompt))
                 .messages(new ArrayList<>(conversation))
                 .temperature(0.7)
                 .maxTokens(PER_ROUND_MAX_TOKENS)
@@ -701,6 +747,7 @@ public class ToolCallingService {
         data.put("durationMs", durationMs);
         String resultText = result.success() ? result.content() : result.errorMessage();
         data.put("result", truncateText(resultText, 2000));
+        appendToolResultMetadata(data, result.metadata());
         return writeEventJson(data);
     }
 
@@ -718,6 +765,57 @@ public class ToolCallingService {
         } catch (JsonProcessingException e) {
             log.warn("Failed to serialize stream event, using fallback", e);
             return "{\"type\":\"status\",\"content\":\"工具调用进行中...\"}";
+        }
+    }
+
+    private void appendToolResultMessage(List<Map<String, String>> conversation,
+                                         LlmResponse.ToolCall toolCall,
+                                         ToolExecutor.ToolResult toolResult) {
+        Map<String, String> toolMsg = new HashMap<>();
+        toolMsg.put("role", "tool");
+        toolMsg.put("tool_call_id", toolCall.getId());
+        toolMsg.put("name", toolCall.getName());
+        toolMsg.put("content", toolResult.success()
+                ? toolResult.content()
+                : "Error: " + toolResult.errorMessage());
+        conversation.add(toolMsg);
+    }
+
+    private ToolExecutor.ToolResult toolBudgetExceededResult() {
+        return ToolExecutor.ToolResult.fail(
+                "工具调用预算已用完，请基于已有工具结果给出最终回答。", 0);
+    }
+
+    private boolean tryReserveToolExecution(AtomicInteger executedTools) {
+        while (true) {
+            int current = executedTools.get();
+            if (current >= MAX_TOOL_EXECUTIONS) {
+                return false;
+            }
+            if (executedTools.compareAndSet(current, current + 1)) {
+                return true;
+            }
+        }
+    }
+
+    private String finalAnswerSystemPrompt(String systemPrompt) {
+        String basePrompt = systemPrompt == null ? "" : systemPrompt.trim();
+        return basePrompt.isEmpty()
+                ? FINAL_ANSWER_INSTRUCTIONS.trim()
+                : basePrompt + "\n\n" + FINAL_ANSWER_INSTRUCTIONS.trim();
+    }
+
+    private void appendToolResultMetadata(Map<String, Object> event,
+                                          Map<String, Object> metadata) {
+        if (metadata == null || metadata.isEmpty()) {
+            return;
+        }
+        // Tool results may contain arbitrary data.  Only expose stable, non-sensitive UI fields.
+        for (String key : List.of("executionStatus", "provider", "degraded", "resultCount",
+                "relevantCount", "evidenceFound")) {
+            if (metadata.containsKey(key)) {
+                event.put(key, metadata.get(key));
+            }
         }
     }
 

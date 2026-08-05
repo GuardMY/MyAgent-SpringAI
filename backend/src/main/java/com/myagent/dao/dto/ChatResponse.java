@@ -64,5 +64,11 @@ public class ChatResponse {
         private boolean success;
         /** 耗时(ms) */
         private long durationMs;
+        /** 搜索工具是否返回了可直接支持结论的证据；非搜索工具为 null */
+        private Boolean evidenceFound;
+        /** 搜索工具返回的页面数量；非搜索工具为 null */
+        private Integer resultCount;
+        /** 搜索工具评估出的高相关页面数量；非搜索工具为 null */
+        private Integer relevantCount;
     }
 }

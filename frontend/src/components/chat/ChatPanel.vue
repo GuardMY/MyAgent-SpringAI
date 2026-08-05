@@ -51,9 +51,20 @@ watch(
 
 /** 历史消息中的工具调用摘要（持久化展示） */
 function messageToolSummary(msg: any): string {
-  const calls = msg?.toolCalls as Array<{ toolName: string; success: boolean; durationMs: number }> | undefined
+  const calls = msg?.toolCalls as Array<{
+    toolName: string
+    success: boolean
+    durationMs: number
+    resultCount?: number
+  }> | undefined
   if (!calls?.length) return ''
-  return calls.map(c => `${c.success ? '✅' : '❌'} ${c.toolName}${c.durationMs ? ` (${c.durationMs}ms)` : ''}`).join('  ')
+  return calls.map(c => {
+    const details = [
+      c.resultCount !== undefined ? `${c.resultCount} 条结果` : undefined,
+      c.durationMs !== undefined ? `${c.durationMs}ms` : undefined,
+    ].filter((detail): detail is string => detail !== undefined)
+    return `${c.success ? '✅' : '❌'} ${c.toolName}${details.length ? `（${details.join('，')}）` : ''}`
+  }).join('  ')
 }
 
 </script>

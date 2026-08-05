@@ -8,7 +8,9 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.util.DisconnectedClientHelper;
 
+import java.io.IOException;
 import java.util.stream.Collectors;
 
 /**
@@ -17,6 +19,9 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    private static final DisconnectedClientHelper DISCONNECTED_CLIENT_HELPER =
+            new DisconnectedClientHelper(GlobalExceptionHandler.class.getName());
 
     @ExceptionHandler(BusinessException.class)
     public ApiResponse<Void> handleBusinessException(BusinessException e) {
@@ -46,6 +51,19 @@ public class GlobalExceptionHandler {
     public ApiResponse<Void> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("非法参数: {}", e.getMessage());
         return ApiResponse.error(400, e.getMessage());
+    }
+
+    /**
+     * An SSE client can legitimately close its connection while an async response is being written.
+     * There is no usable response channel left, so returning an ApiResponse would only cause a second
+     * "No converter ... text/event-stream" failure.
+     */
+    @ExceptionHandler(IOException.class)
+    public void handleIOException(IOException e) {
+        if (DISCONNECTED_CLIENT_HELPER.checkAndLogClientDisconnectedException(e)) {
+            return;
+        }
+        log.error("I/O exception while writing response", e);
     }
 
     @ExceptionHandler(Exception.class)
