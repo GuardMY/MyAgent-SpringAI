@@ -458,8 +458,8 @@ public class ToolCallingService {
             return content;
         }
         return content
-                .replaceAll("<[|｜]*tool_calls>[\\s\\S]*?</[|｜]*tool_calls>", "")
-                .replaceAll("<[|｜]*invoke[\\s\\S]*?</[|｜]*invoke>", "")
+                .replaceAll("[<＜][|｜]*tool_calls[>＞][\\s\\S]*?[<＜][/／][|｜]*tool_calls[>＞]", "")
+                .replaceAll("[<＜][|｜]*invoke[\\s\\S]*?[<＜][/／][|｜]*invoke[>＞]", "")
                 .trim();
     }
 

@@ -76,10 +76,10 @@ const reasoningRendered = computed(() => {
 function cleanToolInvokeXml(text: string): string {
   if (!text || !text.includes('invoke')) return text
   let cleaned = text
-    // 优先移除 <|｜tool_calls> 包裹块（内部含多个 invoke）
-    .replace(/<[|｜]*tool_calls>[\s\S]*?<\/[|｜]*tool_calls>/g, '')
+    // 优先移除 <|｜tool_calls> 包裹块（内部含多个 invoke）；兼容全角尖括号/斜杠/竖线变体
+    .replace(/[<＜][|｜]*tool_calls[>＞][\s\S]*?[<＜][/／][|｜]*tool_calls[>＞]/g, '')
     // 再移除未包裹的 invoke 块
-    .replace(/<[|｜]*invoke[\s\S]*?<\/[|｜]*invoke>/g, '')
+    .replace(/[<＜][|｜]*invoke[\s\S]*?[<＜][/／][|｜]*invoke[>＞]/g, '')
   return cleaned.trim()
 }
 
