@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { UserFilled, Cpu, Refresh, VideoPause } from '@element-plus/icons-vue'
@@ -54,6 +54,17 @@ const renderedContent = computed(() => {
   } catch {
     // 渲染失败时返回转义后的原始文本
     return props.content.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  }
+})
+
+/** 思考过程的 Markdown 渲染结果（流式实时更新） */
+const reasoningRendered = computed(() => {
+  if (!props.reasoning) return ''
+  try {
+    const result = marked.parse(props.reasoning, { async: false }) as string
+    return DOMPurify.sanitize(result) || ''
+  } catch {
+    return props.reasoning.replace(/</g, '&lt;').replace(/>/g, '&gt;')
   }
 })
 
@@ -152,6 +163,22 @@ watch(
   },
   { immediate: true }
 )
+
+/** 思考框内容容器（自动滚动到最新行） */
+const thinkingContentRef = ref<HTMLElement | null>(null)
+
+// 流式输出思考过程时，始终保持定位到最新内容
+watch(
+  () => props.reasoning,
+  () => {
+    if (!props.isStreaming) return
+    nextTick(() => {
+      if (thinkingContentRef.value) {
+        thinkingContentRef.value.scrollTop = thinkingContentRef.value.scrollHeight
+      }
+    })
+  }
+)
 </script>
 
 <template>
@@ -208,7 +235,7 @@ watch(
               <span class="reasoning-toggle">{{ showReasoning ? '收起 ▲' : '展开 ▼' }}</span>
             </div>
             <Transition name="fold">
-              <div v-show="showReasoning" class="reasoning-fold-content">{{ reasoning }}</div>
+              <div v-show="showReasoning" ref="thinkingContentRef" class="reasoning-fold-content" v-html="reasoningRendered" />
             </Transition>
           </div>
 
@@ -404,10 +431,73 @@ watch(
   line-height: 1.65;
   color: var(--text-muted);
   border-top: 1px dashed #e8e8ed;
-  white-space: pre-wrap;
   word-break: break-word;
-  max-height: 240px;
+  /* 最多显示 10 行，超出滚动查看 */
+  max-height: calc(10 * 1.65em);
   overflow-y: auto;
+  scroll-behavior: smooth;
+}
+
+/* 思考框内 Markdown 渲染样式 */
+.reasoning-fold-content p {
+  margin: 0.5em 0;
+}
+
+.reasoning-fold-content p:first-child {
+  margin-top: 0;
+}
+
+.reasoning-fold-content p:last-child {
+  margin-bottom: 0;
+}
+
+.reasoning-fold-content code {
+  background: rgba(0, 0, 0, 0.06);
+  padding: 2px 6px;
+  border-radius: 3px;
+  font-size: 0.9em;
+  font-family: 'Fira Code', 'Consolas', monospace;
+}
+
+.reasoning-fold-content pre {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 10px 0;
+}
+
+.reasoning-fold-content pre code {
+  background: none;
+  padding: 0;
+  color: inherit;
+}
+
+.reasoning-fold-content ul,
+.reasoning-fold-content ol {
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+
+.reasoning-fold-content blockquote {
+  border-left: 3px solid #c4b5fd;
+  padding-left: 12px;
+  margin: 8px 0;
+  color: #888;
+}
+
+.reasoning-fold-content table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 10px 0;
+}
+
+.reasoning-fold-content th,
+.reasoning-fold-content td {
+  border: 1px solid var(--border-color);
+  padding: 6px 10px;
+  text-align: left;
 }
 
 /* ========== 消息内容气泡 ========== */

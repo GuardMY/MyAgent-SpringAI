@@ -28,6 +28,27 @@ watch(
   () => scrollToBottom()
 )
 
+// 流式输出过程中（正文/思考内容逐 chunk 更新），始终保持定位到最新内容
+watch(
+  () => {
+    const last = chatStore.messages[chatStore.messages.length - 1]
+    return last ? (last as any).content : ''
+  },
+  (val) => {
+    if (val) scrollToBottom()
+  }
+)
+
+watch(
+  () => {
+    const last = chatStore.messages[chatStore.messages.length - 1]
+    return last ? (last as any).reasoning : ''
+  },
+  (val) => {
+    if (val) scrollToBottom()
+  }
+)
+
 /** 历史消息中的工具调用摘要（持久化展示） */
 function messageToolSummary(msg: any): string {
   const calls = msg?.toolCalls as Array<{ toolName: string; success: boolean; durationMs: number }> | undefined
