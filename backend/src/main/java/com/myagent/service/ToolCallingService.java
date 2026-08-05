@@ -458,7 +458,7 @@ public class ToolCallingService {
             // 全部工具完成后，异步衔接下一轮（defer 延迟订阅，避免递归栈溢出）
             return Flux.concat(roundFlux,
                     Flux.defer(() -> runToolRound(client, model, systemPrompt,
-                            conversation, round + 1, toolDefinitions, failedTools)));
+                            conversation, round + 1, toolDefinitions, failedTools, duplicateRounds)));
         }
 
         // ── 最终回答：真流式（不带 tools，单层 Flux 与普通对话路径一致）──
