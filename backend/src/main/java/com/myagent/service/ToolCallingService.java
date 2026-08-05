@@ -363,8 +363,10 @@ public class ToolCallingService {
                                       AtomicInteger failedTools, AtomicInteger duplicateRounds) {
         if (round >= MAX_TOOL_ROUNDS) {
             log.warn("Tool stream: max rounds {} reached, answering with collected tool results", MAX_TOOL_ROUNDS);
-            // 达到轮次上限：让 LLM 基于已有上下文（含各轮工具结果）流式回答，而不是输出错误提示
-            return finalAnswerFlux(client, model, systemPrompt, conversation);
+            // 达到轮次上限：让 LLM 基于已有上下文（含各轮工具结果）流式回答，而不是输出错误提示；
+            // onErrorReturn 兜底：LLM 调用失败时输出友好文本而非 error 事件
+            return finalAnswerFlux(client, model, systemPrompt, conversation)
+                    .onErrorReturn("抱歉，暂时无法获取最终回答，请稍后重试或简化问题。");
         }
 
         // 工具连续失败过多：跳过工具调用，直接让 LLM 基于已有上下文流式回答
