@@ -313,7 +313,7 @@ public class ToolCallingService {
 
         // 兜底：总结调用失败时才输出提示文案
         return ToolCallingResult.builder()
-                .finalContent("已达到最大工具调用轮次 (" + MAX_TOOL_ROUNDS + ")，但未获得最终回复。"
+                .finalContent("工具调用已结束，但未获得最终回复。"
                         + "已执行的工具: " + records.stream()
                         .map(ToolCallRecord::getToolName)
                         .collect(Collectors.joining(", ")))
