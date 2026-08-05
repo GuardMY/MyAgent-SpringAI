@@ -105,7 +105,13 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
    */
   function feed(text: string): void {
     buffer += text
-    codepoints.push(...Array.from(text))
+    // 分批 push：超大文本块一次性展开为参数列表会触发参数数量上限（RangeError），
+    // 分批追加保证 buffer 与 codepoints 缓存始终同步
+    const chunk = Array.from(text)
+    const BATCH = 4096
+    for (let i = 0; i < chunk.length; i += BATCH) {
+      codepoints.push(...chunk.slice(i, i + BATCH))
+    }
     if (!timer) {
       // displayText 已经从 0 追上 buffer 后 timer 会停止，
       // 新文本到达时需要重启
