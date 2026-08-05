@@ -458,7 +458,7 @@ public class ToolCallingService {
             return result;
         }
         Pattern invokePattern = Pattern.compile(
-                "<invoke\s+name=\"([^\"]+)\"[^>]*>([\s\S]*?)</invoke>",
+                "<invoke\\s+name=\\"([^\\"]+)\\"[^>]*>([\\s\\S]*?)</invoke>",
                 Pattern.CASE_INSENSITIVE);
         Matcher invokeMatcher = invokePattern.matcher(content);
         while (invokeMatcher.find()) {
@@ -470,7 +470,7 @@ public class ToolCallingService {
             try {
                 Map<String, Object> args = new LinkedHashMap<>();
                 Pattern paramPattern = Pattern.compile(
-                        "<parameter\s+name=\"([^\"]+)\"[^>]*>([\s\S]*?)</parameter>",
+                        "<parameter\\s+name=\\"([^\\"]+)\\"[^>]*>([\\s\\S]*?)</parameter>",
                         Pattern.CASE_INSENSITIVE);
                 Matcher paramMatcher = paramPattern.matcher(body);
                 while (paramMatcher.find()) {
