@@ -21,16 +21,6 @@ export interface LlmProviderConfig {
   updateTime?: string
 }
 
-export interface IntentRecord {
-  id: number
-  intentName: string
-  intentType: string
-  pattern: string
-  priority: number
-  enabled: boolean
-  description: string
-}
-
 export interface HealthUpdateEvent {
   type: 'health_update'
   provider: string
@@ -110,16 +100,4 @@ export function updateProvider(id: number, config: Partial<LlmProviderConfig>): 
 /** 删除 LLM 提供商配置 */
 export function deleteProvider(id: number): Promise<{ code: number }> {
   return api.delete(`/config/providers/${id}`)
-}
-
-// ──────────────── 意图配置 ────────────────
-
-// 获取意图配置列表
-export function getIntents(): Promise<{ code: number; data: IntentRecord[] }> {
-  return api.get('/config/intents')
-}
-
-// 更新意图配置
-export function updateIntent(id: number, data: Partial<IntentRecord>) {
-  return api.put(`/config/intents/${id}`, data)
 }

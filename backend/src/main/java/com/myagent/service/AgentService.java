@@ -1,16 +1,12 @@
 package com.myagent.service;
 
 import com.myagent.core.context.ContextManager;
-import com.myagent.core.intent.IntentResult;
-import com.myagent.core.intent.IntentService;
-import com.myagent.core.intent.IntentType;
+
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import com.myagent.core.memory.MemoryManager;
-import com.myagent.core.planner.TaskPlan;
-import com.myagent.core.planner.TaskPlanner;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ChatResponse;
 import com.myagent.dao.entity.ChatMessage;
@@ -30,7 +26,7 @@ import java.util.stream.Collectors;
  * Agent核心编排服务 — 完整调用链路
  *
  * v0.2.0 新增：工具调用集成 (Tool Calling)
- * 链路：接收请求 → 意图识别 → 加载记忆+上下文 → 任务规划
+ * 链路：接收请求 → 加载记忆+上下文 → 工具编排/普通对话
  *       → [工具调用循环 → 执行工具 → 反馈结果 → LLM再推理]  ← 新增
  *       → 记忆落库 → 返回结果
  *
@@ -46,8 +42,6 @@ public class AgentService {
     private final LlmClientFactory llmClientFactory;
     private final MemoryManager memoryManager;
     private final ContextManager contextManager;
-    private final TaskPlanner taskPlanner;
-    private final IntentService intentService;
     private final TokenStatisticsService tokenStatistics;
     private final ToolCallingService toolCallingService;
     private final ChatService chatService;
@@ -68,10 +62,7 @@ public class AgentService {
                                      String message, String model) {
         Instant startTime = Instant.now();
 
-        // 1. 意图识别
-        IntentResult intent = intentService.recognize(message, null);
-
-        // 2. 加载记忆
+        // 1. 加载记忆
         List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
@@ -80,25 +71,17 @@ public class AgentService {
         ContextManager.ContextResult contextResult = contextManager.buildContext(
                 DEFAULT_SYSTEM_PROMPT, sessionId, userId, history, message, effectiveModel);
 
-        // 4. 任务规划 (如果需要)
-        TaskPlan taskPlan = null;
-        if (intent.isNeedPlan()) {
-            taskPlan = taskPlanner.createPlan(message, null, intent);
-            log.info("Task plan created: complexity={}, subtasks={}",
-                    taskPlan.getComplexity(), taskPlan.getSubTasks().size());
-        }
-
-        // 5. LLM 调用 — 工具调用模式 vs 普通对话模式
-        // 判断是否启用工具调用
-        boolean useTools = shouldUseTools(intent);
+        // 4. LLM 调用 — 工具调用模式 vs 普通对话模式
+        // 工具可用时直接启用（意图识别已移除，路由由 LLM 在工具编排中自主完成）
+        boolean useTools = toolCallingService.hasAvailableTools();
         String content;
         long totalTokens = 0;
         List<ChatResponse.ToolCallInfo> toolCallInfos = new ArrayList<>();
 
         if (useTools && toolCallingService.hasAvailableTools()) {
             // ─── 工具调用模式 ───────────────────────────────────
-            log.info("Agent entering tool-calling mode: intent={}, availableTools={}",
-                    intent.getIntentType(), toolCallingService.hasAvailableTools());
+            log.info("Agent entering tool-calling mode: availableTools={}",
+                    toolCallingService.hasAvailableTools());
 
             // 将上下文中已有消息转为对话历史
             List<Map<String, String>> chatHistory = contextResult.getMessages().stream()
@@ -167,8 +150,8 @@ public class AgentService {
         String modelName = client.getModelName();
         tokenStatistics.record(provider, modelName, totalTokens, content != null, duration);
 
-        log.info("Chat processed: session={}, intent={}, toolsUsed={}, tokens={}, duration={}ms",
-                sessionId, intent.getIntentType(), toolCallInfos.size(), totalTokens, duration);
+        log.info("Chat processed: session={}, toolsUsed={}, tokens={}, duration={}ms",
+                sessionId, toolCallInfos.size(), totalTokens, duration);
 
         ChatResponse.TokenUsageInfo tokenInfo = ChatResponse.TokenUsageInfo.builder()
                 .totalTokens(totalTokens)
@@ -177,10 +160,7 @@ public class AgentService {
         return ChatResponse.builder()
                 .sessionId(sessionId != null ? Long.parseLong(sessionId.replaceAll("[^0-9]", "0")) : 0L)
                 .content(content)
-                .intentType(intent.getIntentType().name())
-                .intentConfidence(intent.getConfidence())
                 .tokenUsage(tokenInfo)
-                .taskPlan(taskPlan)
                 .toolCalls(toolCallInfos.isEmpty() ? null : toolCallInfos)
                 .build();
     }
@@ -195,10 +175,7 @@ public class AgentService {
      */
     public StreamContext processChatStream(String sessionId, String userId,
                                            String message, String model) {
-        // 1. 意图识别 (快速，无 LLM 调用)
-        IntentResult intent = intentService.recognize(message, null);
-
-        // 2. 加载记忆
+        // 1. 加载记忆
         List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
 
         // 3. 构建上下文
@@ -207,17 +184,9 @@ public class AgentService {
         ContextManager.ContextResult contextResult = contextManager.buildContext(
                 DEFAULT_SYSTEM_PROMPT, sessionId, userId, history, message, effectiveModel);
 
-        // 4. 任务规划 (如果需要)
-        TaskPlan taskPlan = null;
-        if (intent.isNeedPlan()) {
-            taskPlan = taskPlanner.createPlan(message, null, intent);
-            log.info("Stream mode: task plan created, complexity={}", taskPlan.getComplexity());
-        }
-
-        // 5. 判断是否需要工具调用
-        boolean useTools = shouldUseTools(intent) && toolCallingService.hasAvailableTools();
-        log.info("Stream mode: intent={}, useTools={}, model={}",
-                intent.getIntentType(), useTools, effectiveModel);
+        // 4. 判断是否需要工具调用（工具可用时直接启用，路由由 LLM 自主完成）
+        boolean useTools = toolCallingService.hasAvailableTools();
+        log.info("Stream mode: useTools={}, model={}", useTools, effectiveModel);
 
         Flux<String> contentFlux;
 
@@ -290,13 +259,7 @@ public class AgentService {
                     });
         }
 
-        return new StreamContext(
-                contentFlux,
-                intent.getIntentType().name(),
-                intent.getConfidence(),
-                taskPlan,
-                effectiveModel
-        );
+        return new StreamContext(contentFlux, effectiveModel);
     }
 
     /**
@@ -309,22 +272,6 @@ public class AgentService {
         if (chunk.startsWith(ToolCallingService.EVENT_PREFIX)) return false;
         if (chunk.startsWith("[TOOL_CALLS]")) return false;
         return true;
-    }
-
-    /**
-     * 判断是否启用工具调用模式
-     *
-     * 说明：不依赖 intent.isNeedTool()（LLM/规则识别器对"闲聊/知识"类问题的
-     * needTool 默认 false，会导致实时信息类问题无法触发 web_search 等工具），
-     * 而是按意图类型白名单放行——工具是否真的被调用由 LLM 在工具编排中自行决定，
-     * 未触发工具时退化为普通对话，无副作用。
-     */
-    private boolean shouldUseTools(IntentResult intent) {
-        if (intent == null) return false;
-        return switch (intent.getIntentType()) {
-            case TOOL_CALL, RAG_SEARCH, KNOWLEDGE_QUERY, CHAT, TASK_PLAN -> true;
-            default -> false;
-        };
     }
 
     /** Resolve a selector sent by the UI as either a provider id or model id. */

@@ -130,10 +130,6 @@ public class ChatController {
         StringBuffer fullReasoning = new StringBuffer();
         final Long finalSessionId = sessionId;
         final ChatSession finalCreatedSession = createdSession;
-        final String intentType = ctx.getIntentType();
-        final double confidence = ctx.getIntentConfidence();
-        final Object taskPlan = ctx.getTaskPlan();
-
         Flux<String> contentEvents = ctx.getContentFlux()
                 .map(chunk -> {
                     if (log.isDebugEnabled()) {
@@ -151,13 +147,13 @@ public class ChatController {
                     return buildChunkEvent("content", chunk);
                 })
                 .doOnComplete(() -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "complete",
+                        finalSessionId, fullContent.toString(), "complete",
                         fullReasoning.toString()))
                 .doOnError(error -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "error",
+                        finalSessionId, fullContent.toString(), "error",
                         fullReasoning.toString()))
                 .doOnCancel(() -> persistStreamedMessage(
-                        finalSessionId, intentType, fullContent.toString(), "cancel",
+                        finalSessionId, fullContent.toString(), "cancel",
                         fullReasoning.toString()));
 
         // The client needs the id before the first LLM token so a newly
@@ -166,7 +162,7 @@ public class ChatController {
                         Mono.just(buildSessionEvent(finalSessionId, finalCreatedSession)),
                         contentEvents)
                 .concatWith(Mono.fromCallable(() -> buildCompleteEvent(
-                        finalSessionId, intentType, confidence, taskPlan, fullContent.toString())))
+                        finalSessionId, fullContent.toString())))
                 .onErrorResume(e -> {
                     log.error("Stream error for session={}: {}", finalSessionId, e.getMessage());
                     // 错误事件中携带已累积的部分内容，方便前端兜底展示
@@ -254,7 +250,7 @@ public class ChatController {
         }
     }
 
-    private void persistStreamedMessage(Long sessionId, String intentType, String content, String signal,
+    private void persistStreamedMessage(Long sessionId, String content, String signal,
                                         String reasoning) {
         if (content.isEmpty()) {
             log.warn("Stream completed with empty content: session={}, signal={}", sessionId, signal);
@@ -271,7 +267,7 @@ public class ChatController {
         // 清理 LLM 偶发输出的 XML 工具调用文本，避免原始格式持久化到 DB
         String cleanContent = cleanXmlToolCalls(content);
         try {
-            chatService.saveMessage(sessionId, "assistant", cleanContent, intentType, 0, metadataJson);
+            chatService.saveMessage(sessionId, "assistant", cleanContent, null, 0, metadataJson);
             log.info("Stream saved to DB: session={}, content length={}, signal={}",
                     sessionId, cleanContent.length(), signal);
         } catch (Exception e) {
@@ -294,18 +290,12 @@ public class ChatController {
      * 构建 SSE 完成事件 JSON（纯 JSON，不含 "data:" 前缀，由 Spring SSE 编码器自动添加）
      * 始终包含 content 字段，即使序列化失败也手动拼接兜底
      */
-    private String buildCompleteEvent(Long sessionId, String intentType, double confidence,
-                                       Object taskPlan, String fullContent) {
+    private String buildCompleteEvent(Long sessionId, String fullContent) {
         try {
             ObjectMapper om = new ObjectMapper();
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("type", "complete");
             data.put("sessionId", sessionId);
-            data.put("intentType", intentType);
-            data.put("intentConfidence", confidence);
-            if (taskPlan != null) {
-                data.put("taskPlan", taskPlan);
-            }
             // 携带完整内容，方便前端直接使用
             if (fullContent != null && !fullContent.isEmpty()) {
                 data.put("content", fullContent);
@@ -319,8 +309,7 @@ public class ChatController {
                     .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
                     : "";
             return "{\"type\":\"complete\",\"sessionId\":" + sessionId
-                    + ",\"intentType\":\"" + (intentType != null ? intentType : "")
-                    + "\",\"content\":\"" + escapedContent + "\"}";
+                    + ",\"content\":\"" + escapedContent + "\"}";
         }
     }
 

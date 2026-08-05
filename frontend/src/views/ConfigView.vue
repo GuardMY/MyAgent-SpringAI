@@ -4,9 +4,9 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Edit, Delete, CircleCheck, CircleClose } from '@element-plus/icons-vue'
 import {
   getModels, getConfig, updateLlmConfig, getAgentStatus,
-  getIntents, updateIntent, subscribeModelHealth,
+  subscribeModelHealth,
   getProviders, addProvider, updateProvider, deleteProvider,
-  type LlmProvider, type LlmProviderConfig, type IntentRecord, type HealthUpdateEvent,
+  type LlmProvider, type LlmProviderConfig, type HealthUpdateEvent,
 } from '@/api/config'
 
 const activeProvider = ref('deepseek')
@@ -14,9 +14,6 @@ const providers = ref<LlmProvider[]>([])
 const providerConfigs = ref<LlmProviderConfig[]>([])
 const agentStatus = ref<Record<string, any>>({})
 const fullConfig = ref<Record<string, any>>({})
-const intents = ref<IntentRecord[]>([])
-const editingIntent = ref<IntentRecord | null>(null)
-const editDialogVisible = ref(false)
 
 // ── 提供商编辑对话框 ──
 const providerDialogVisible = ref(false)
@@ -29,17 +26,15 @@ let healthEventSource: EventSource | null = null
 
 async function loadData() {
   try {
-    const [modelsRes, configRes, statusRes, intentsRes, providerRes] = await Promise.all([
+    const [modelsRes, configRes, statusRes, providerRes] = await Promise.all([
       getModels(),
       getConfig(),
       getAgentStatus(),
-      getIntents(),
       getProviders(),
     ])
     providers.value = modelsRes.data || []
     fullConfig.value = (configRes as any).data || {}
     agentStatus.value = (statusRes as any).data || {}
-    intents.value = intentsRes.data || []
     providerConfigs.value = (providerRes as any).data || []
   } catch { /* 静默处理 */ }
 }
@@ -129,31 +124,6 @@ async function handleDeleteProvider(row: LlmProviderConfig) {
   } catch { /* 取消删除 */ }
 }
 
-// ── 意图编辑 ──
-
-function handleEditIntent(row: IntentRecord) {
-  editingIntent.value = { ...row }
-  editDialogVisible.value = true
-}
-
-async function handleSaveIntent() {
-  if (!editingIntent.value) return
-  try {
-    await updateIntent(editingIntent.value.id, editingIntent.value)
-    ElMessage.success('意图配置更新成功')
-    editDialogVisible.value = false
-    await loadData()
-  } catch { /* 静默处理 */ }
-}
-
-const intentLabels: Record<string, string> = {
-  CHAT: '闲聊',
-  TOOL_CALL: '工具调用',
-  TASK_PLAN: '任务规划',
-  KNOWLEDGE_QUERY: '知识查询',
-  RAG_SEARCH: '文档检索',
-}
-
 /** 计算提供商健康状态 (合并运行时健康 + DB 配置) */
 function providerHealthStatus(providerName: string): { healthy: boolean; model: string } {
   const runtime = providers.value.find(p => p.provider === providerName)
@@ -180,7 +150,7 @@ onUnmounted(() => {
   <div class="config-view">
     <div class="config-header">
       <h2>配置管理</h2>
-      <p class="subtitle">管理 LLM 模型、上下文窗口、意图识别等配置参数</p>
+      <p class="subtitle">管理 LLM 模型、上下文窗口等配置参数</p>
     </div>
 
     <div class="config-content">
@@ -271,47 +241,6 @@ onUnmounted(() => {
         <el-empty v-if="providerConfigs.length === 0" description="暂无提供商配置，点击「添加提供商」开始" :image-size="60" />
       </el-card>
 
-      <!-- 意图配置卡片 -->
-      <el-card class="config-card">
-        <template #header>
-          <div class="card-title">
-            <el-icon><Aim /></el-icon>
-            <span>意图识别规则配置</span>
-          </div>
-        </template>
-
-        <el-table :data="intents" size="small">
-          <el-table-column prop="intentName" label="意图名称" width="150" />
-          <el-table-column label="意图类型" width="120">
-            <template #default="{ row }">
-              <el-tag size="small" type="info">
-                {{ intentLabels[row.intentType] || row.intentType }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column prop="pattern" label="匹配规则" min-width="200">
-            <template #default="{ row }">
-              <code class="pattern-code">{{ row.pattern }}</code>
-            </template>
-          </el-table-column>
-          <el-table-column prop="priority" label="优先级" width="80" sortable />
-          <el-table-column label="状态" width="80">
-            <template #default="{ row }">
-              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">
-                {{ row.enabled ? '启用' : '禁用' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="100">
-            <template #default="{ row }">
-              <el-button text type="primary" size="small" @click="handleEditIntent(row)">编辑</el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-
-        <el-empty v-if="intents.length === 0" description="暂无意图规则数据" :image-size="60" />
-      </el-card>
-
       <!-- 上下文配置卡片 -->
       <el-card class="config-card" v-if="fullConfig.context">
         <template #header>
@@ -389,41 +318,6 @@ onUnmounted(() => {
         <el-button type="primary" @click="handleSaveProvider">保存</el-button>
       </template>
     </el-dialog>
-
-    <!-- 意图编辑对话框 -->
-    <el-dialog v-model="editDialogVisible" title="编辑意图规则" width="500px">
-      <el-form v-if="editingIntent" label-width="100px">
-        <el-form-item label="意图名称">
-          <el-input v-model="editingIntent.intentName" />
-        </el-form-item>
-        <el-form-item label="意图类型">
-          <el-select v-model="editingIntent.intentType" style="width: 100%">
-            <el-option
-              v-for="(label, value) in intentLabels"
-              :key="value"
-              :label="label"
-              :value="value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="匹配规则">
-          <el-input v-model="editingIntent.pattern" type="textarea" :rows="2" />
-        </el-form-item>
-        <el-form-item label="优先级">
-          <el-input-number v-model="editingIntent.priority" :min="0" :max="100" />
-        </el-form-item>
-        <el-form-item label="启用状态">
-          <el-switch v-model="editingIntent.enabled" />
-        </el-form-item>
-        <el-form-item label="描述">
-          <el-input v-model="editingIntent.description" type="textarea" :rows="2" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="editDialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="handleSaveIntent">保存</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -485,13 +379,4 @@ onUnmounted(() => {
   color: var(--primary-color);
 }
 
-/* ---- Pattern code ---- */
-.pattern-code {
-  font-size: 12px;
-  background: var(--bg-color);
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
-  font-family: 'Fira Code', 'Consolas', monospace;
-  color: var(--text-secondary);
-}
 </style>

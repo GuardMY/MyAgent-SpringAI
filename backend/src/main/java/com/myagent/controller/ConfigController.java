@@ -1,19 +1,14 @@
 package com.myagent.controller;
 
 import com.myagent.config.ContextConfig;
-import com.myagent.config.IntentConfig;
 import com.myagent.config.LlmConfig;
-import com.myagent.config.PlannerConfig;
-import com.myagent.core.intent.IntentService;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.HealthCheckScheduler;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.llm.SseBroadcaster;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ApiResponse;
-import com.myagent.dao.entity.IntentRecord;
 import com.myagent.dao.entity.LlmProviderConfig;
-import com.myagent.dao.mapper.IntentRecordMapper;
 import com.myagent.dao.mapper.LlmProviderConfigMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,13 +33,9 @@ public class ConfigController {
 
     private final LlmConfig llmConfig;
     private final ContextConfig contextConfig;
-    private final IntentConfig intentConfig;
-    private final PlannerConfig plannerConfig;
     private final LlmClientFactory llmClientFactory;
-    private final IntentRecordMapper intentRecordMapper;
     private final LlmProviderConfigMapper llmProviderConfigMapper;
     private final TokenStatisticsService tokenStatisticsService;
-    private final IntentService intentService;
     private final SseBroadcaster sseBroadcaster;
     private final HealthCheckScheduler healthCheckScheduler;
 
@@ -87,8 +78,6 @@ public class ConfigController {
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("llm", llmConfig);
         config.put("context", contextConfig);
-        config.put("intent", intentConfig);
-        config.put("planner", plannerConfig);
         return ApiResponse.success(config);
     }
 
@@ -225,28 +214,6 @@ public class ConfigController {
             config.setApiKey(key.substring(0, 4) + "****" + key.substring(key.length() - 4));
         }
     }
-
-    // ──────────────── 意图配置 ────────────────
-
-    /**
-     * 获取意图配置列表
-     */
-    @GetMapping("/intents")
-    public ApiResponse<List<IntentRecord>> getIntents() {
-        return ApiResponse.success(intentRecordMapper.findAllEnabled());
-    }
-
-    /**
-     * 更新意图配置
-     */
-    @PutMapping("/intents/{id}")
-    public ApiResponse<Void> updateIntent(@PathVariable Long id,
-                                           @RequestBody IntentRecord record) {
-        record.setId(id);
-        intentRecordMapper.updateById(record);
-        return ApiResponse.success();
-    }
-
     /**
      * 获取Token消耗统计
      */
@@ -272,20 +239,4 @@ public class ConfigController {
         return ApiResponse.success();
     }
 
-    /**
-     * 获取意图缓存统计
-     */
-    @GetMapping("/intents/cache-stats")
-    public ApiResponse<Map<String, Object>> getIntentCacheStats() {
-        return ApiResponse.success(intentService.getCacheStats());
-    }
-
-    /**
-     * 清除意图缓存
-     */
-    @DeleteMapping("/intents/cache")
-    public ApiResponse<Void> clearIntentCache() {
-        intentService.clearCache();
-        return ApiResponse.success();
-    }
 }
