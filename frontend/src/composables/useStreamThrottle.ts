@@ -45,6 +45,9 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   /** 累积的原始文本缓冲区 */
   let buffer = ''
 
+  /** 缓冲区的 Unicode code point 缓存（feed 时增量追加，避免每 tick 全量 Array.from 的 O(n²)） */
+  let codepoints: string[] = []
+
   /** 定时器句柄 */
   let timer: ReturnType<typeof setInterval> | null = null
 
@@ -63,9 +66,6 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
     isActive.value = true
 
     timer = setInterval(() => {
-      // 按 code point 展开（emoji 等代理对视为 1 个字符）
-      const codepoints = Array.from(buffer)
-
       // 已全部展示完毕
       if (displayedCount >= codepoints.length) {
         stopTimer()
@@ -78,7 +78,7 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
       const charsToRelease = Math.floor(carry)
       carry -= charsToRelease
 
-      // 计算本次 tick 应展示到的位置（code point 计数）
+      // 计算本次 tick 应展示到的位置（code point 计数，emoji 代理对视为 1 字符）
       const targetCount = Math.min(
         codepoints.length,
         displayedCount + charsToRelease
@@ -105,6 +105,7 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
    */
   function feed(text: string): void {
     buffer += text
+    codepoints.push(...Array.from(text))
     if (!timer) {
       // displayText 已经从 0 追上 buffer 后 timer 会停止，
       // 新文本到达时需要重启
@@ -116,6 +117,7 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   function reset(): void {
     stopTimer()
     buffer = ''
+    codepoints = []
     displayText.value = ''
     displayedCount = 0
     carry = 0
@@ -124,7 +126,7 @@ export function useStreamThrottle(options: StreamThrottleOptions = {}) {
   /** 立即展示全部缓冲内容 */
   function flush(): void {
     displayText.value = buffer
-    displayedCount = Array.from(buffer).length
+    displayedCount = codepoints.length
     carry = 0
     stopTimer()
   }
