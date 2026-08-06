@@ -10,11 +10,13 @@ import com.myagent.dao.mapper.KnowledgeChunkMapper;
 import com.myagent.dao.mapper.KnowledgeDocumentMapper;
 import com.myagent.plugin.rag.DocumentParser;
 import com.myagent.plugin.rag.EmbeddingService;
+import com.myagent.plugin.rag.RagCacheVersionService;
 import com.myagent.plugin.rag.TextChunker;
 import com.myagent.plugin.rag.VectorStore;
 import com.myagent.plugin.rag.impl.DocumentParserRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,6 +46,14 @@ public class KnowledgeDocumentService {
     private final VectorStore vectorStore;
     private final DocumentParserRegistry parserRegistry;
     private final RagConfig ragConfig;
+
+    // Optional to retain the existing constructor used by focused tests.
+    private volatile RagCacheVersionService cacheVersionService;
+
+    @Autowired(required = false)
+    public void setCacheVersionService(RagCacheVersionService cacheVersionService) {
+        this.cacheVersionService = cacheVersionService;
+    }
 
     /**
      * 手动录入文档 (同步处理)
@@ -76,6 +86,7 @@ public class KnowledgeDocumentService {
         }
         docMapper.updateById(doc);
         kbService.updateStats(kbId);
+        bumpRagVersion(kbId);
 
         log.info("KnowledgeDocumentService: added doc '{}' (id={}) to kb {} (status={})",
                 title, doc.getId(), kbId, doc.getStatus());
@@ -145,6 +156,7 @@ public class KnowledgeDocumentService {
         }
         docMapper.updateById(doc);
         kbService.updateStats(kbId);
+        bumpRagVersion(kbId);
 
         log.info("KnowledgeDocumentService: uploaded '{}' (id={}) to kb {} (status={})",
                 fileName, doc.getId(), kbId, doc.getStatus());
@@ -175,6 +187,7 @@ public class KnowledgeDocumentService {
         chunkMapper.deleteByDocId(docId);
         docMapper.deleteById(docId);
         kbService.updateStats(doc.getKbId());
+        bumpRagVersion(doc.getKbId());
 
         log.info("KnowledgeDocumentService: deleted doc id={} with {} chunks",
                 docId, chunks.size());
@@ -215,6 +228,9 @@ public class KnowledgeDocumentService {
             }
         }
         chunkMapper.deleteByDocId(docId);
+        // Old vectors are no longer a valid corpus even while async
+        // reprocessing is in progress.
+        bumpRagVersion(doc.getKbId());
 
         // 重新摄入
         doc.setStatus("processing");
@@ -231,6 +247,7 @@ public class KnowledgeDocumentService {
         }
         docMapper.updateById(doc);
         kbService.updateStats(doc.getKbId());
+        bumpRagVersion(doc.getKbId());
     }
 
     // ─── Core Ingestion Pipeline ────────────────────────────────────
@@ -269,12 +286,18 @@ public class KnowledgeDocumentService {
                 .map(TextChunker.TextChunk::content)
                 .collect(Collectors.toList());
         List<float[]> vectors = embeddingService.embedBatch(chunkTexts);
+        if (vectors == null || vectors.size() != chunks.size()) {
+            throw new IllegalStateException("Embedding result count mismatch");
+        }
 
         // 3. 向量入库 + MySQL 元数据写入
         List<KnowledgeChunk> chunkEntities = new ArrayList<>();
         for (int i = 0; i < chunks.size(); i++) {
             TextChunker.TextChunk chunk = chunks.get(i);
             float[] vector = vectors.get(i);
+            if (vector == null) {
+                throw new IllegalStateException("Embedding result contains an empty vector");
+            }
             String vectorId = "doc-" + doc.getId() + "-chunk-" + chunk.index();
 
             // 当前向量存储写入向量
@@ -326,5 +349,11 @@ public class KnowledgeDocumentService {
         if (lower.endsWith(".json")) return "application/json";
         if (lower.endsWith(".xml")) return "text/xml";
         return "application/octet-stream";
+    }
+
+    private void bumpRagVersion(Long kbId) {
+        if (cacheVersionService != null) {
+            cacheVersionService.bump(kbId);
+        }
     }
 }

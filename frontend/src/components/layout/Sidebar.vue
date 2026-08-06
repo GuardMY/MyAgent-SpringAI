@@ -2,25 +2,32 @@
 import { computed, ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useChatStore } from '@/stores/chat'
+import { useAuthStore } from '@/stores/auth'
 import { getSessions, createSession, deleteSession, renameSession, type ChatSession } from '@/api/chat'
-import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny, Switch, Collection } from '@element-plus/icons-vue'
+import { ChatDotRound, Setting, Coin, Plus, Delete, Sunny, Switch, Collection, SwitchButton, UserFilled } from '@element-plus/icons-vue'
 import { ElMessageBox, ElMessage } from 'element-plus'
 
 const router = useRouter()
 const route = useRoute()
 const chatStore = useChatStore()
+const authStore = useAuthStore()
 
 const sessions = computed(() => chatStore.sessions)
+const displayName = computed(() => authStore.user?.nickname || authStore.user?.username || '当前用户')
 const renamingSession = ref<number | null>(null)
 const renameInput = ref('')
 
-const menuItems = [
+const menuItems = computed(() => [
   { path: '/chat', title: '对话', icon: ChatDotRound },
-  { path: '/config', title: '配置管理', icon: Setting },
   { path: '/memory', title: '记忆管理', icon: Coin },
-  { path: '/tools', title: '工具管理', icon: Switch },
-  { path: '/knowledge', title: '知识库', icon: Collection },
-]
+  ...(authStore.hasRole('ADMIN')
+    ? [
+        { path: '/config', title: '配置管理', icon: Setting },
+        { path: '/tools', title: '工具管理', icon: Switch },
+        { path: '/knowledge', title: '知识库', icon: Collection },
+      ]
+    : []),
+])
 
 function isActive(path: string) {
   return route.path.startsWith(path)
@@ -102,6 +109,24 @@ async function confirmRename(session: ChatSession) {
 function cancelRename() {
   renamingSession.value = null
   renameInput.value = ''
+}
+
+async function handleLogout() {
+  try {
+    await ElMessageBox.confirm('确定要退出当前账号吗？', '退出登录', {
+      type: 'warning',
+      confirmButtonText: '退出登录',
+      cancelButtonText: '取消',
+    })
+    chatStore.abortStream()
+    await authStore.logout()
+    chatStore.setSessions([])
+    chatStore.setCurrentSession(null)
+    chatStore.setMessages([])
+    await router.replace({ name: 'Login' })
+  } catch {
+    // The confirmation dialog was cancelled.
+  }
 }
 
 onMounted(() => {
@@ -194,7 +219,19 @@ onMounted(() => {
 
     <!-- 底部信息 -->
     <div class="sidebar-footer">
-      <span class="version">v1.0.0</span>
+      <div class="account-summary" :title="displayName">
+        <el-icon><UserFilled /></el-icon>
+        <span>{{ displayName }}</span>
+      </div>
+      <el-tooltip content="退出登录" placement="top">
+        <el-button
+          :icon="SwitchButton"
+          size="small"
+          text
+          class="logout-button"
+          @click="handleLogout"
+        />
+      </el-tooltip>
     </div>
   </aside>
 </template>
@@ -394,8 +431,27 @@ onMounted(() => {
   justify-content: space-between;
 }
 
-.version {
-  font-size: 11px;
-  color: var(--text-placeholder);
+.account-summary {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.account-summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logout-button {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.logout-button:hover {
+  color: #f56c6c;
 }
 </style>

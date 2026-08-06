@@ -20,4 +20,13 @@ app.use(createPinia())
 app.use(router)
 app.use(ElementPlus, { locale: zhCn })
 
+window.addEventListener('myagent-auth-expired', () => {
+  const currentRoute = router.currentRoute.value
+  if (currentRoute.name === 'Login') return
+  void router.replace({
+    name: 'Login',
+    query: { redirect: currentRoute.fullPath },
+  })
+})
+
 app.mount('#app')

@@ -50,6 +50,17 @@ public class ChatService {
         return sessionMapper.selectList(wrapper);
     }
 
+    /** Returns the active session metadata, or {@code null} if it was deleted/missing. */
+    public ChatSession getSession(Long sessionId) {
+        return sessionId == null ? null : sessionMapper.selectById(sessionId);
+    }
+
+    /** Prevent a caller from reading or mutating a session owned by another user. */
+    public boolean isSessionOwnedBy(Long sessionId, String userId) {
+        ChatSession session = getSession(sessionId);
+        return session != null && userId != null && userId.equals(session.getUserId());
+    }
+
     /**
      * 保存消息
      */

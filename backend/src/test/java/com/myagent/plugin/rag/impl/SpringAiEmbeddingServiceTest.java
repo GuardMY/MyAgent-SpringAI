@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.web.client.ExpectedCount;
@@ -69,6 +70,24 @@ class SpringAiEmbeddingServiceTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.embedBatch(List.of("chunk")))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Embedding batch size must be greater than zero");
+    }
+
+    @Test
+    void cachesRepeatedQueryEmbeddingsWithoutSendingTheTextAsACacheKey() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        URI endpoint = URI.create("https://embedding.example/v1/embeddings");
+        server.expect(ExpectedCount.once(), requestTo(endpoint))
+                .andRespond(withSuccess(embeddingResponse(0, 1), MediaType.APPLICATION_JSON));
+
+        SpringAiEmbeddingService service = new SpringAiEmbeddingService(
+                ragConfig(1, 10), builder.build(), endpoint);
+        service.setCacheManager(new ConcurrentMapCacheManager("embeddingQuery", "embeddingChunk"));
+
+        assertThat(service.embed("sensitive query")).containsExactly(0f);
+        assertThat(service.embed("sensitive query")).containsExactly(0f);
+
+        server.verify();
     }
 
     private RagConfig ragConfig(int dimension, int batchSize) {

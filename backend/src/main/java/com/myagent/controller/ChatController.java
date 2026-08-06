@@ -11,6 +11,8 @@ import com.myagent.service.AgentService;
 import com.myagent.service.ChatService;
 import com.myagent.service.StreamContext;
 import com.myagent.service.ToolCallingService;
+import com.myagent.plugin.auth.AuthenticationContext;
+import com.myagent.common.exception.BusinessException;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -59,12 +61,17 @@ public class ChatController {
                 request.getSessionId(), request.getStream(),
                 request.getMessage().substring(0, Math.min(50, request.getMessage().length())));
 
+        String userId = AuthenticationContext.currentUserIdOr(request.getUserId());
+        request.setUserId(userId);
+
         // 如果没有会话ID，创建新会话
         Long sessionId = request.getSessionId();
         if (sessionId == null) {
             ChatSession session = chatService.createSession(
-                    request.getUserId(), request.getModel());
+                    userId, request.getModel());
             sessionId = session.getId();
+        } else {
+            assertSessionOwner(sessionId, userId);
         }
 
         // 保存用户消息
@@ -73,7 +80,7 @@ public class ChatController {
         // 调用Agent处理
         ChatResponse response = agentService.processChat(
                 String.valueOf(sessionId),
-                request.getUserId(),
+                userId,
                 request.getMessage(),
                 request.getModel());
 
@@ -106,13 +113,18 @@ public class ChatController {
                 request.getSessionId(),
                 request.getMessage().substring(0, Math.min(50, request.getMessage().length())));
 
+        String userId = AuthenticationContext.currentUserIdOr(request.getUserId());
+        request.setUserId(userId);
+
         // 1. 创建或复用会话
         Long sessionId = request.getSessionId();
         ChatSession createdSession = null;
         if (sessionId == null) {
             createdSession = chatService.createSession(
-                    request.getUserId(), request.getModel());
+                    userId, request.getModel());
             sessionId = createdSession.getId();
+        } else {
+            assertSessionOwner(sessionId, userId);
         }
 
         // 2. 保存用户消息
@@ -121,7 +133,7 @@ public class ChatController {
         // 3. 获取流式上下文（意图识别 + 上下文构建 + LLM 流）
         StreamContext ctx = agentService.processChatStream(
                 String.valueOf(sessionId),
-                request.getUserId(),
+                userId,
                 request.getMessage(),
                 request.getModel());
 
@@ -394,7 +406,7 @@ public class ChatController {
     @GetMapping("/sessions")
     public ApiResponse<List<ChatSession>> getSessions(
             @RequestParam(defaultValue = "default") String userId) {
-        List<ChatSession> sessions = chatService.getSessions(userId);
+        List<ChatSession> sessions = chatService.getSessions(AuthenticationContext.currentUserIdOr(userId));
         return ApiResponse.success(sessions);
     }
 
@@ -403,7 +415,7 @@ public class ChatController {
      */
     @PostMapping("/sessions")
     public ApiResponse<ChatSession> createSession(@RequestBody Map<String, String> body) {
-        String userId = body.getOrDefault("userId", "default");
+        String userId = AuthenticationContext.currentUserIdOr(body.get("userId"));
         String model = body.getOrDefault("model", null);
         ChatSession session = chatService.createSession(userId, model);
         return ApiResponse.success(session);
@@ -416,6 +428,7 @@ public class ChatController {
     public ApiResponse<List<ChatMessage>> getMessages(
             @PathVariable Long sessionId,
             @RequestParam(defaultValue = "50") int limit) {
+        assertSessionOwner(sessionId, AuthenticationContext.currentUserIdOr("default"));
         List<ChatMessage> messages = chatService.getSessionMessages(sessionId, limit);
         return ApiResponse.success(messages);
     }
@@ -425,7 +438,15 @@ public class ChatController {
      */
     @DeleteMapping("/sessions/{sessionId}")
     public ApiResponse<Void> deleteSession(@PathVariable Long sessionId) {
+        assertSessionOwner(sessionId, AuthenticationContext.currentUserIdOr("default"));
         chatService.deleteSession(sessionId);
         return ApiResponse.success();
+    }
+
+    private void assertSessionOwner(Long sessionId, String userId) {
+        if (!chatService.isSessionOwnedBy(sessionId, userId)) {
+            // Do not reveal whether another user's session exists.
+            throw new BusinessException(404, "会话不存在");
+        }
     }
 }

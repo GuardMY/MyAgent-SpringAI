@@ -5,11 +5,20 @@ import com.myagent.dao.entity.KnowledgeDocument;
 import com.myagent.dao.mapper.KnowledgeChunkMapper;
 import com.myagent.dao.mapper.KnowledgeDocumentMapper;
 import com.myagent.config.RagConfig;
+import com.myagent.config.CacheConfig;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +43,21 @@ public class RagService {
     // （当向量数据库或 Embedding 未配置时，这些字段为 null）
     private final List<VectorStore> vectorStores;
     private final List<EmbeddingService> embeddingServices;
+
+    // Optional fields preserve the lightweight constructor used by unit tests
+    // and keep RAG usable when Redis is temporarily unavailable.
+    private volatile CacheManager cacheManager;
+    private volatile RagCacheVersionService cacheVersionService;
+
+    @Autowired(required = false)
+    public void setCacheManager(CacheManager cacheManager) {
+        this.cacheManager = cacheManager;
+    }
+
+    @Autowired(required = false)
+    public void setCacheVersionService(RagCacheVersionService cacheVersionService) {
+        this.cacheVersionService = cacheVersionService;
+    }
 
     /**
      * 获取默认的 VectorStore
@@ -90,15 +114,28 @@ public class RagService {
         log.info("RAG: Document chunked into {} pieces (chunkSize={}, overlap={})",
                 chunks.size(), chunkSize, overlap);
 
-        // 2. 向量化 + 入库
-        for (TextChunker.TextChunk chunk : chunks) {
-            float[] vector = embedder.embed(chunk.content());
-            Map<String, String> chunkMetadata = new HashMap<>(metadata);
+        // 2. 批量向量化 + 入库.  Batch embedding allows immutable document
+        // chunk vectors to be reused across reprocessing and duplicate files.
+        List<String> texts = chunks.stream().map(TextChunker.TextChunk::content).toList();
+        List<float[]> vectors = embedder.embedBatch(texts);
+        if (vectors == null || vectors.size() != chunks.size()) {
+            throw new IllegalStateException("Embedding result count mismatch");
+        }
+        for (int i = 0; i < chunks.size(); i++) {
+            TextChunker.TextChunk chunk = chunks.get(i);
+            float[] vector = vectors.get(i);
+            if (vector == null) {
+                throw new IllegalStateException("Embedding result contains an empty vector");
+            }
+            Map<String, String> chunkMetadata = metadata == null
+                    ? new HashMap<>() : new HashMap<>(metadata);
             chunkMetadata.put("content", chunk.content());
             chunkMetadata.put("chunk_id", chunk.id());
             chunkMetadata.put("chunk_index", String.valueOf(chunk.index()));
             store.insert(chunk.id(), vector, chunkMetadata);
         }
+
+        bumpCorpusVersion();
 
         return chunks.size();
     }
@@ -123,8 +160,12 @@ public class RagService {
             return List.of();
         }
 
-        float[] queryVector = embedder.embed(query);
-        return store.search(queryVector, topK, null, resolveSimilarityThreshold(similarityThreshold));
+        double threshold = resolveSimilarityThreshold(similarityThreshold);
+        return cachedSearch("semantic", null, query, null, topK, threshold,
+                () -> {
+                    float[] queryVector = embedder.embed(query);
+                    return store.search(queryVector, topK, null, threshold);
+                });
     }
 
     /**
@@ -152,8 +193,12 @@ public class RagService {
         }
 
         Map<String, String> filter = Map.of("kb_id", String.valueOf(kbId));
-        float[] queryVector = embedder.embed(query);
-        return store.search(queryVector, topK, filter, resolveSimilarityThreshold(similarityThreshold));
+        double threshold = resolveSimilarityThreshold(similarityThreshold);
+        return cachedSearch("semantic", kbId, query, null, topK, threshold,
+                () -> {
+                    float[] queryVector = embedder.embed(query);
+                    return store.search(queryVector, topK, filter, threshold);
+                });
     }
 
     /**
@@ -178,13 +223,16 @@ public class RagService {
         Map<String, String> filter = kbId != null
                 ? Map.of("kb_id", String.valueOf(kbId))
                 : null;
-        float[] queryVector = embedder.embed(query);
         double threshold = resolveSimilarityThreshold(similarityThreshold);
-
-        if (keyword != null && !keyword.isBlank()) {
-            return store.hybridSearch(queryVector, keyword, topK, filter, threshold);
-        }
-        return store.search(queryVector, topK, filter, threshold);
+        String mode = keyword != null && !keyword.isBlank() ? "hybrid" : "semantic";
+        return cachedSearch(mode, kbId, query, keyword, topK, threshold,
+                () -> {
+                    float[] queryVector = embedder.embed(query);
+                    if (keyword != null && !keyword.isBlank()) {
+                        return store.hybridSearch(queryVector, keyword, topK, filter, threshold);
+                    }
+                    return store.search(queryVector, topK, filter, threshold);
+                });
     }
 
     /**
@@ -217,6 +265,158 @@ public class RagService {
             }
         }
         log.info("RAG: deleted {} vectors for doc {}", chunks.size(), docId);
+        if (!chunks.isEmpty()) {
+            bumpCorpusVersion();
+        }
+    }
+
+    private List<VectorStore.SearchResult> cachedSearch(String mode, Long kbId, String query,
+                                                         String keyword, int topK, double threshold,
+                                                         Supplier<List<VectorStore.SearchResult>> loader) {
+        String key = ragSearchKey(mode, kbId, query, keyword, topK, threshold);
+        Cache cache = cache(CacheConfig.RAG_SEARCH);
+        if (cache != null) {
+            try {
+                List<VectorStore.SearchResult> cached = toSearchResults(cache.get(key));
+                if (cached != null) {
+                    return cached;
+                }
+            } catch (RuntimeException e) {
+                log.trace("RAG result cache read failed: {}", e.getMessage());
+            }
+        }
+
+        List<VectorStore.SearchResult> loaded = loader.get();
+        List<VectorStore.SearchResult> result = loaded == null ? List.of() : List.copyOf(loaded);
+        if (cache != null) {
+            try {
+                cache.put(key, result);
+            } catch (RuntimeException e) {
+                log.trace("RAG result cache write failed: {}", e.getMessage());
+            }
+        }
+        return result;
+    }
+
+    private String ragSearchKey(String mode, Long kbId, String query, String keyword,
+                                int topK, double threshold) {
+        long version = cacheVersionService == null ? 0L : cacheVersionService.currentVersion();
+        EmbeddingService embedder = getEmbeddingService();
+        VectorStore store = getVectorStore();
+        String model = embedder == null ? "unknown" : safe(embedder.getModelName());
+        String storeName = store == null ? "unknown" : safe(store.getStoreName());
+        String corpusIdentity = vectorCorpusIdentity();
+        String scope = cacheScope();
+        return "rag-search:v1:" + scope
+                + ":g" + version
+                + ":" + storeName
+                + ":store" + corpusIdentity
+                + ":" + model
+                + ":" + (kbId == null ? "global" : kbId)
+                + ":" + safe(mode)
+                + ":q" + sha256(normalize(query))
+                + ":k" + (keyword == null || keyword.isBlank() ? "none" : sha256(normalize(keyword)))
+                + ":top" + topK
+                + ":threshold" + Double.toString(threshold);
+    }
+
+    /** Hash endpoint + collection, but never include a vector-store credential in a cache key. */
+    private String vectorCorpusIdentity() {
+        String store = normalize(ragConfig.getVectorStore()).toLowerCase(Locale.ROOT);
+        String endpoint;
+        String collection;
+        switch (store) {
+            case "milvus" -> {
+                endpoint = ragConfig.getMilvus().getUrl();
+                collection = ragConfig.getMilvus().getCollectionName();
+            }
+            case "weaviate" -> {
+                endpoint = ragConfig.getWeaviate().getUrl();
+                collection = ragConfig.getWeaviate().getCollectionName();
+            }
+            default -> {
+                endpoint = ragConfig.getQdrant().getUrl();
+                collection = ragConfig.getQdrant().getCollectionName();
+            }
+        }
+        return sha256(store + "|" + normalize(endpoint) + "|" + normalize(collection));
+    }
+
+    private Cache cache(String name) {
+        if (cacheManager == null) return null;
+        try {
+            return cacheManager.getCache(name);
+        } catch (RuntimeException e) {
+            log.trace("RAG cache unavailable: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private List<VectorStore.SearchResult> toSearchResults(Cache.ValueWrapper wrapper) {
+        if (wrapper == null || wrapper.get() == null) return null;
+        Object value = wrapper.get();
+        if (!(value instanceof List<?> values)) return null;
+        List<VectorStore.SearchResult> results = new ArrayList<>(values.size());
+        for (Object item : values) {
+            if (item instanceof VectorStore.SearchResult result) {
+                results.add(result);
+                continue;
+            }
+            if (!(item instanceof Map<?, ?> map)) return null;
+            Object id = map.get("id");
+            Object score = map.get("score");
+            Object metadata = map.get("metadata");
+            if (id == null || !(score instanceof Number number)) return null;
+            Map<String, String> convertedMetadata = new LinkedHashMap<>();
+            if (metadata instanceof Map<?, ?> metadataMap) {
+                metadataMap.forEach((key, val) -> {
+                    if (key != null && val != null) convertedMetadata.put(String.valueOf(key), String.valueOf(val));
+                });
+            }
+            results.add(new VectorStore.SearchResult(String.valueOf(id), number.doubleValue(),
+                    convertedMetadata));
+        }
+        return List.copyOf(results);
+    }
+
+    private void bumpCorpusVersion() {
+        if (cacheVersionService != null) {
+            cacheVersionService.bump();
+        }
+    }
+
+    private String cacheScope() {
+        try {
+            Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+            if (authentication != null && authentication.isAuthenticated()
+                    && authentication.getPrincipal() instanceof com.myagent.plugin.auth.UserService.UserPrincipal principal) {
+                return safe(principal.userId());
+            }
+        } catch (RuntimeException ignored) {
+            // Security context is absent in scheduled jobs and unit tests.
+        }
+        return "public";
+    }
+
+    private static String normalize(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static String safe(String value) {
+        if (value == null || value.isBlank()) return "unknown";
+        return value.trim().replaceAll("[^A-Za-z0-9._~-]", "_");
+    }
+
+    private static String sha256(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder result = new StringBuilder(digest.length * 2);
+            for (byte b : digest) result.append(String.format(Locale.ROOT, "%02x", b));
+            return result.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(value.hashCode());
+        }
     }
 
     /**

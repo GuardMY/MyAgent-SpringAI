@@ -1,4 +1,11 @@
 import api from './index'
+import { refreshToken as refreshAuthToken } from './auth'
+import {
+  clearStoredAuth,
+  getAccessToken,
+  getRefreshToken,
+  updateStoredAccessToken,
+} from '@/auth/token'
 
 export interface ChatRequest {
   sessionId?: number | null
@@ -119,6 +126,31 @@ export interface ChatMessage {
 
 const STREAM_TIMEOUT = 120_000
 
+async function refreshStreamAccessToken(): Promise<string | null> {
+  const refreshToken = getRefreshToken()
+  if (!refreshToken) return null
+  try {
+    const response: any = await refreshAuthToken(refreshToken)
+    const payload = response?.data ?? response
+    if (!payload || typeof payload.accessToken !== 'string') return null
+    updateStoredAccessToken(
+      payload.accessToken,
+      typeof payload.expiresIn === 'number' ? payload.expiresIn : 3600,
+      typeof payload.tokenType === 'string' ? payload.tokenType : undefined,
+    )
+    return payload.accessToken
+  } catch {
+    return null
+  }
+}
+
+function expireAuthSession() {
+  clearStoredAuth()
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('myagent-auth-expired'))
+  }
+}
+
 export function sendMessage(data: ChatRequest): Promise<{ code: number; data: ChatResponse }> {
   return api.post('/chat/send', data)
 }
@@ -226,15 +258,32 @@ export async function streamMessage(
   }
 
   try {
-    const response = await fetch('/api/chat/stream', {
-      method: 'POST',
-      headers: {
+    const requestStream = async (allowRefresh: boolean): Promise<Response> => {
+      const accessToken = getAccessToken()
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
-      },
-      body: JSON.stringify(data),
-      signal: controller.signal,
-    })
+      }
+      if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+
+      const response = await fetch('/api/chat/stream', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(data),
+        signal: controller.signal,
+      })
+
+      if (response.status !== 401 || !allowRefresh || controller.signal.aborted) {
+        return response
+      }
+
+      const refreshedToken = await refreshStreamAccessToken()
+      if (refreshedToken) return requestStream(false)
+      expireAuthSession()
+      return response
+    }
+
+    const response = await requestStream(true)
 
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`)

@@ -9,10 +9,23 @@ spring:
     username: ${MYSQL_USER:root}
     password: ${MYSQL_PASSWORD:root}
 
-  # Docker 环境由 MySQL 容器的 docker-entrypoint-initdb.d 负责初始化
+  data:
+    redis:
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+
+  # New Docker volumes are initialized by MySQL; this migration also covers
+  # existing named volumes after an application upgrade.
   sql:
     init:
-      mode: never
+      # Existing named volumes have already run the initial schema. Run only
+      # the idempotent auth migration so adding login does not require deleting
+      # customer data or recreating the MySQL volume.
+      mode: always
+      schema-locations: classpath:db/auth-schema.sql
+      continue-on-error: false
 
   ai:
     openai:

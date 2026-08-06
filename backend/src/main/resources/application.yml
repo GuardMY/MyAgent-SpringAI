@@ -26,6 +26,22 @@ spring:
       idle-timeout: 300000
       max-lifetime: 1200000
 
+  # Redis (Spring Cache + JWT token revocation)
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      database: ${REDIS_DATABASE:0}
+      timeout: 3000ms
+      connect-timeout: 3000ms
+      lettuce:
+        pool:
+          max-active: 16
+          max-idle: 8
+          min-idle: 2
+          max-wait: 3000ms
+
   # SQL schema initialization (dev mode; disabled for docker profile)
   sql:
     init:

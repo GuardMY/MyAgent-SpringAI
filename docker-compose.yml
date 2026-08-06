@@ -46,6 +46,39 @@ services:
     networks:
       - myagent-net
 
+  # ==================== Redis (Spring Cache + JWT revocation) ====================
+  redis:
+    image: redis:7.2.12-alpine
+    container_name: myagent-redis
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - >-
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD";
+        fi;
+        exec redis-server --appendonly yes
+    volumes:
+      - redis_cache_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          if [ -n "$$REDIS_PASSWORD" ]; then
+            redis-cli --no-auth-warning -a "$$REDIS_PASSWORD" ping;
+          else
+            redis-cli ping;
+          fi
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - myagent-net
+
   # ==================== Qdrant (default vector store) ====================
   # Select another store with RAG_VECTOR_STORE and its matching profile:
   # docker compose --profile weaviate up -d
@@ -134,6 +167,11 @@ services:
       SPRING_PROFILES_ACTIVE: docker
       MYSQL_USER: root
       MYSQL_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      REDIS_HOST: redis
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_DATABASE: ${REDIS_DATABASE:-0}
+      JWT_SECRET: ${JWT_SECRET:-myagent-docker-jwt-secret-change-in-production}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-your-deepseek-api-key}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
       DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
@@ -163,6 +201,8 @@ services:
       JAVA_TOOL_OPTIONS: "-Xms256m -Xmx1024m -XX:+ExitOnOutOfMemoryError"
     depends_on:
       mysql:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     networks:
       - myagent-net
@@ -252,6 +292,8 @@ services:
 # ==================== 存储卷 ====================
 volumes:
   mysql_data:
+    driver: local
+  redis_cache_data:
     driver: local
   qdrant_data:
     driver: local
