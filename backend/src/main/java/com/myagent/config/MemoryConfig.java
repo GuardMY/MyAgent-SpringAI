@@ -23,7 +23,7 @@ public class MemoryConfig {
 
     @Data
     public static class ShortTermConfig {
-        private int ttlDays = 7;
+        /** Maximum persisted conversation messages considered for one context window. */
         private int maxEntries = 500;
     }
 

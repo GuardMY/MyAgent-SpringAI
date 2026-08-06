@@ -161,7 +161,7 @@ public class KnowledgeDocumentService {
             throw new RuntimeException("文档不存在: id=" + docId);
         }
 
-        // 删除 Redis 向量
+        // 删除当前向量存储中的向量
         List<KnowledgeChunk> chunks = chunkMapper.findByDocId(docId);
         for (KnowledgeChunk chunk : chunks) {
             try {
@@ -277,7 +277,7 @@ public class KnowledgeDocumentService {
             float[] vector = vectors.get(i);
             String vectorId = "doc-" + doc.getId() + "-chunk-" + chunk.index();
 
-            // Redis 存储向量
+            // 当前向量存储写入向量
             Map<String, String> meta = new HashMap<>();
             meta.put("content", chunk.content());
             meta.put("kb_id", String.valueOf(doc.getKbId()));

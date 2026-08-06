@@ -51,6 +51,8 @@ export interface SearchResponse {
   results: SearchResult[]
   resultCount: number
   formattedContext: string
+  appliedSimilarityThreshold?: number
+  thresholdSource?: string
 }
 
 // ── Knowledge Base API ─────────────────────────────────────────────
@@ -133,13 +135,35 @@ export function reprocessDocument(kbId: number, docId: number) {
 // ── Search API ─────────────────────────────────────────────────────
 
 /** 知识库内检索 */
-export function searchKnowledgeBase(kbId: number, query: string, topK = 5, keyword?: string) {
-  return api.post(`/knowledge-base/${kbId}/search`, { query, topK, keyword })
+export function searchKnowledgeBase(
+  kbId: number,
+  query: string,
+  topK = 5,
+  keyword?: string,
+  similarityThreshold?: number,
+) {
+  const data: {
+    query: string
+    topK: number
+    keyword?: string
+    similarityThreshold?: number
+  } = { query, topK, keyword }
+
+  // Omitting this field tells the server to use its configured default threshold.
+  if (similarityThreshold !== undefined) {
+    data.similarityThreshold = similarityThreshold
+  }
+
+  return api.post(`/knowledge-base/${kbId}/search`, data)
 }
 
 /** 全局检索 */
-export function searchAll(query: string, topK = 5) {
-  return api.post('/rag/search', { query, topK })
+export function searchAll(query: string, topK = 5, similarityThreshold?: number) {
+  const data: { query: string; topK: number; similarityThreshold?: number } = { query, topK }
+  if (similarityThreshold !== undefined) {
+    data.similarityThreshold = similarityThreshold
+  }
+  return api.post('/rag/search', data)
 }
 
 /** 预览分块效果 */

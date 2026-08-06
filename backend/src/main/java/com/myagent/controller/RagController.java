@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -36,17 +37,19 @@ public class RagController {
         int topK = body.containsKey("topK") ? ((Number) body.get("topK")).intValue() : 5;
         Long kbId = body.containsKey("kbId") ? ((Number) body.get("kbId")).longValue() : null;
         String keyword = (String) body.get("keyword");
+        Double requestedThreshold = readSimilarityThreshold(body);
+        double appliedThreshold = ragService.resolveSimilarityThreshold(requestedThreshold);
 
         List<?> results;
         if (keyword != null && !keyword.isBlank()) {
             // 混合检索
-            results = ragService.hybridSearch(kbId, query, keyword, topK);
+            results = ragService.hybridSearch(kbId, query, keyword, topK, requestedThreshold);
         } else if (kbId != null) {
             // 知识库范围检索
-            results = ragService.searchByKb(kbId, query, topK);
+            results = ragService.searchByKb(kbId, query, topK, requestedThreshold);
         } else {
             // 全局检索
-            results = ragService.search(query, topK);
+            results = ragService.search(query, topK, requestedThreshold);
         }
 
         String formattedContext = ragService.formatResults(
@@ -54,15 +57,17 @@ public class RagController {
                         .map(r -> (com.myagent.plugin.rag.VectorStore.SearchResult) r)
                         .collect(Collectors.toList()));
 
-        return ApiResponse.success(Map.of(
-                "query", query,
-                "topK", topK,
-                "kbId", kbId != null ? kbId : "",
-                "keyword", keyword != null ? keyword : "",
-                "results", results,
-                "resultCount", results.size(),
-                "formattedContext", formattedContext
-        ));
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("query", query);
+        response.put("topK", topK);
+        response.put("kbId", kbId != null ? kbId : "");
+        response.put("keyword", keyword != null ? keyword : "");
+        response.put("appliedSimilarityThreshold", appliedThreshold);
+        response.put("thresholdSource", requestedThreshold == null ? "default" : "custom");
+        response.put("results", results);
+        response.put("resultCount", results.size());
+        response.put("formattedContext", formattedContext);
+        return ApiResponse.success(response);
     }
 
     /**
@@ -115,5 +120,16 @@ public class RagController {
     @GetMapping("/status")
     public ApiResponse<Map<String, Object>> getStatus() {
         return ApiResponse.success(ragService.getRagStatus());
+    }
+
+    private Double readSimilarityThreshold(Map<String, Object> body) {
+        Object rawThreshold = body.get("similarityThreshold");
+        if (rawThreshold == null) {
+            return null;
+        }
+        if (rawThreshold instanceof Number number) {
+            return number.doubleValue();
+        }
+        throw new IllegalArgumentException("similarityThreshold 必须是数字");
     }
 }

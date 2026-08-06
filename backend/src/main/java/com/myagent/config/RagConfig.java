@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
  * - Embedding 模型选择
  * - 分块策略
  * - 检索参数
- * - Redis 向量索引配置
+ * - 可选向量数据库连接配置
  */
 @Data
 @Component
@@ -21,7 +21,11 @@ public class RagConfig {
     private Embedding embedding = new Embedding();
     private Chunk chunk = new Chunk();
     private Retrieval retrieval = new Retrieval();
-    private Redis redis = new Redis();
+    /** Active vector store: qdrant | milvus | weaviate. */
+    private String vectorStore = "qdrant";
+    private Qdrant qdrant = new Qdrant();
+    private Milvus milvus = new Milvus();
+    private Weaviate weaviate = new Weaviate();
 
     @Data
     public static class Embedding {
@@ -31,6 +35,8 @@ public class RagConfig {
         private String model = "text-embedding-3-small";
         /** 向量维度 (text-embedding-3-small = 1536, text-embedding-v2 = 1536) */
         private int dimension = 1536;
+        /** Maximum inputs sent to the embedding endpoint in one request. */
+        private int batchSize = 10;
     }
 
     @Data
@@ -54,10 +60,32 @@ public class RagConfig {
     }
 
     @Data
-    public static class Redis {
-        /** RediSearch 索引名称 */
-        private String indexName = "idx:rag_chunks";
-        /** Redis Key 前缀 */
-        private String keyPrefix = "rag:chunk:";
+    public static class Qdrant {
+        /** Qdrant REST endpoint, for example http://qdrant:6333. */
+        private String url = "http://localhost:6333";
+        /** Qdrant collection name. */
+        private String collectionName = "rag_chunks";
+        /** Optional API key for managed/secured Qdrant deployments. */
+        private String apiKey = "";
+    }
+
+    @Data
+    public static class Milvus {
+        /** Milvus REST endpoint, for example http://milvus:19530. */
+        private String url = "http://localhost:19530";
+        /** Milvus collection name. */
+        private String collectionName = "rag_chunks";
+        /** Optional bearer token for secured Milvus deployments. */
+        private String token = "";
+    }
+
+    @Data
+    public static class Weaviate {
+        /** Weaviate REST endpoint, for example http://weaviate:8080. */
+        private String url = "http://localhost:8080";
+        /** Weaviate collection/class name. */
+        private String collectionName = "RagChunk";
+        /** Optional API key for secured Weaviate deployments. */
+        private String apiKey = "";
     }
 }

@@ -31,7 +31,7 @@ public class RagService {
     private final KnowledgeChunkMapper chunkMapper;
 
     // 可选的 VectorStore 和 EmbeddingService Bean
-    // （当 Redis Stack 和 Embedding 未配置时，这些字段为 null）
+    // （当向量数据库或 Embedding 未配置时，这些字段为 null）
     private final List<VectorStore> vectorStores;
     private final List<EmbeddingService> embeddingServices;
 
@@ -107,6 +107,14 @@ public class RagService {
      * 全局语义检索
      */
     public List<VectorStore.SearchResult> search(String query, int topK) {
+        return search(query, topK, null);
+    }
+
+    /**
+     * 全局语义检索，可针对单次请求覆盖默认相似度阈值。
+     */
+    public List<VectorStore.SearchResult> search(String query, int topK,
+                                                  Double similarityThreshold) {
         EmbeddingService embedder = getEmbeddingService();
         VectorStore store = getVectorStore();
 
@@ -116,7 +124,7 @@ public class RagService {
         }
 
         float[] queryVector = embedder.embed(query);
-        return store.search(queryVector, topK, null);
+        return store.search(queryVector, topK, null, resolveSimilarityThreshold(similarityThreshold));
     }
 
     /**
@@ -127,6 +135,14 @@ public class RagService {
      * @param topK  返回Top-K结果
      */
     public List<VectorStore.SearchResult> searchByKb(Long kbId, String query, int topK) {
+        return searchByKb(kbId, query, topK, null);
+    }
+
+    /**
+     * 在指定知识库中检索，可针对单次请求覆盖默认相似度阈值。
+     */
+    public List<VectorStore.SearchResult> searchByKb(Long kbId, String query, int topK,
+                                                      Double similarityThreshold) {
         EmbeddingService embedder = getEmbeddingService();
         VectorStore store = getVectorStore();
 
@@ -137,13 +153,21 @@ public class RagService {
 
         Map<String, String> filter = Map.of("kb_id", String.valueOf(kbId));
         float[] queryVector = embedder.embed(query);
-        return store.search(queryVector, topK, filter);
+        return store.search(queryVector, topK, filter, resolveSimilarityThreshold(similarityThreshold));
     }
 
     /**
      * 混合检索 (向量 + 关键词)
      */
     public List<VectorStore.SearchResult> hybridSearch(Long kbId, String query, String keyword, int topK) {
+        return hybridSearch(kbId, query, keyword, topK, null);
+    }
+
+    /**
+     * 混合检索，可针对单次请求覆盖默认相似度阈值。
+     */
+    public List<VectorStore.SearchResult> hybridSearch(Long kbId, String query, String keyword, int topK,
+                                                        Double similarityThreshold) {
         EmbeddingService embedder = getEmbeddingService();
         VectorStore store = getVectorStore();
 
@@ -155,11 +179,26 @@ public class RagService {
                 ? Map.of("kb_id", String.valueOf(kbId))
                 : null;
         float[] queryVector = embedder.embed(query);
+        double threshold = resolveSimilarityThreshold(similarityThreshold);
 
         if (keyword != null && !keyword.isBlank()) {
-            return store.hybridSearch(queryVector, keyword, topK, filter);
+            return store.hybridSearch(queryVector, keyword, topK, filter, threshold);
         }
-        return store.search(queryVector, topK, filter);
+        return store.search(queryVector, topK, filter, threshold);
+    }
+
+    /**
+     * Resolves the default threshold without mutating global configuration so
+     * simultaneous search requests cannot affect one another.
+     */
+    public double resolveSimilarityThreshold(Double similarityThreshold) {
+        double threshold = similarityThreshold != null
+                ? similarityThreshold
+                : ragConfig.getRetrieval().getSimilarityThreshold();
+        if (!Double.isFinite(threshold) || threshold < 0.0 || threshold > 1.0) {
+            throw new IllegalArgumentException("similarityThreshold 必须是 0 到 1 之间的数字");
+        }
+        return threshold;
     }
 
     /**
@@ -249,7 +288,8 @@ public class RagService {
                 "chunk_default_size", ragConfig.getChunk().getDefaultSize(),
                 "chunk_default_overlap", ragConfig.getChunk().getDefaultOverlap(),
                 "retrieval_default_top_k", ragConfig.getRetrieval().getDefaultTopK(),
-                "similarity_threshold", ragConfig.getRetrieval().getSimilarityThreshold()
+                "similarity_threshold", ragConfig.getRetrieval().getSimilarityThreshold(),
+                "vector_store", ragConfig.getVectorStore()
         ));
 
         return status;

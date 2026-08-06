@@ -48,7 +48,7 @@ public class MemoryMaintenanceScheduler {
     public void runForgetCheck() {
         log.debug("Running memory forget check...");
         // 对活跃会话执行遗忘检查
-        // 注意: 生产环境应从Redis/DB获取活跃会话列表
+        // 注意: 生产环境应从数据库获取活跃会话列表
         memoryManager.forgetCheck("default");
     }
 }

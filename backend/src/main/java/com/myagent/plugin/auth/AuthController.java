@@ -115,7 +115,7 @@ public class AuthController {
      */
     @PostMapping("/logout")
     public ApiResponse<Void> logout() {
-        // 预留: 将Token加入黑名单(Redis)
+        // 预留: 将Token加入服务端黑名单存储
         log.info("User logged out");
         return ApiResponse.success();
     }

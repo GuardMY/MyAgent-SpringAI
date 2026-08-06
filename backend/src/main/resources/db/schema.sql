@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS chat_message (
     metadata_json TEXT DEFAULT NULL COMMENT '元数据JSON',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     INDEX idx_session_id (session_id),
+    INDEX idx_session_created (session_id, create_time, id),
     INDEX idx_create_time (create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='消息表';
 
@@ -124,14 +125,14 @@ CREATE TABLE IF NOT EXISTS knowledge_document (
     INDEX idx_deleted (deleted)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='知识文档表';
 
--- 文档分块表 (存储分块元数据，向量存储在Redis Stack)
+-- 文档分块表 (存储分块元数据，向量存储在所选向量数据库)
 CREATE TABLE IF NOT EXISTS knowledge_chunk (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
     doc_id BIGINT NOT NULL COMMENT '文档ID',
     kb_id BIGINT NOT NULL COMMENT '知识库ID',
     chunk_index INT NOT NULL COMMENT '分块序号',
     content TEXT NOT NULL COMMENT '分块内容',
-    vector_id VARCHAR(255) NOT NULL COMMENT 'Redis向量记录ID',
+    vector_id VARCHAR(255) NOT NULL COMMENT '向量数据库记录ID',
     token_count INT DEFAULT 0 COMMENT 'Token估算数',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     INDEX idx_doc_id (doc_id),

@@ -14,9 +14,8 @@ import java.util.function.Consumer;
 /**
  * 事件总线 — 预留扩展 (当前基于内存实现)
  *
- * 后续可切换到RocketMQ/Redis Pub-Sub/Kafka：
+ * 后续可切换到RocketMQ/Kafka：
  * - RocketMQ: 分布式消息队列，支持事务消息、顺序消息
- * - Redis Pub-Sub: 轻量级消息通知
  * - Kafka: 高吞吐量流式事件处理
  *
  * 当前使用内存实现，提供与MQ相同的接口语义，

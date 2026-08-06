@@ -14,11 +14,6 @@ spring:
     init:
       mode: never
 
-  data:
-    redis:
-      host: ${REDIS_HOST:redis}
-      port: 6379
-
   ai:
     openai:
       api-key: ${DEEPSEEK_API_KEY:sk-your-deepseek-api-key}
@@ -56,10 +51,13 @@ myagent:
 
   # RAG
   rag:
+    # qdrant | milvus | weaviate
+    vector-store: ${RAG_VECTOR_STORE:qdrant}
     embedding:
       provider: ${RAG_EMBEDDING_PROVIDER:openai-compatible}
       model: ${EMBEDDING_MODEL:text-embedding-3-small}
       dimension: ${EMBEDDING_DIMENSIONS:1536}
+      batch-size: ${RAG_EMBEDDING_BATCH_SIZE:10}
     chunk:
       default-size: 500
       default-overlap: 50
@@ -67,11 +65,19 @@ myagent:
     retrieval:
       default-top-k: 5
       max-top-k: 20
-      similarity-threshold: 0.7
-    redis:
-      # A new versioned prefix avoids mixing 1024-dimension vectors with old 1536-dimension data.
-      index-name: ${RAG_REDIS_INDEX_NAME:idx:rag_chunks_v2}
-      key-prefix: ${RAG_REDIS_KEY_PREFIX:rag:v2:chunk:}
+      similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.7}
+    qdrant:
+      url: ${RAG_QDRANT_URL:http://qdrant:6333}
+      collection-name: ${RAG_QDRANT_COLLECTION:rag_chunks}
+      api-key: ${RAG_QDRANT_API_KEY:}
+    milvus:
+      url: ${RAG_MILVUS_URL:http://milvus:19530}
+      collection-name: ${RAG_MILVUS_COLLECTION:rag_chunks}
+      token: ${RAG_MILVUS_TOKEN:}
+    weaviate:
+      url: ${RAG_WEAVIATE_URL:http://weaviate:8080}
+      collection-name: ${RAG_WEAVIATE_COLLECTION:RagChunk}
+      api-key: ${RAG_WEAVIATE_API_KEY:}
 
   # ─── Tool System (Docker 环境) ──────────────────────────────
   tool:

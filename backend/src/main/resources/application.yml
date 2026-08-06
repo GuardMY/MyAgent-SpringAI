@@ -33,21 +33,6 @@ spring:
       schema-locations: classpath:db/schema.sql
       continue-on-error: true
 
-  # Redis
-  data:
-    redis:
-      host: localhost
-      port: 6379
-      password:
-      database: 0
-      timeout: 3000ms
-      lettuce:
-        pool:
-          max-active: 16
-          max-idle: 8
-          min-idle: 4
-          max-wait: 3000ms
-
   # Mail (SendEmailTool)
   mail:
     host: ${MAIL_HOST:smtp.example.com}
@@ -109,7 +94,6 @@ myagent:
     instant:
       max-size: 100
     short-term:
-      ttl-days: 7
       max-entries: 500
     long-term:
       max-entries: 10000
@@ -129,10 +113,14 @@ myagent:
 
   # ─── RAG (Retrieval-Augmented Generation) ────────────────────────
   rag:
+    # qdrant | milvus | weaviate
+    vector-store: ${RAG_VECTOR_STORE:qdrant}
     embedding:
       provider: ${RAG_EMBEDDING_PROVIDER:openai}   # openai | dashscope
       model: ${RAG_EMBEDDING_MODEL:text-embedding-3-small}
       dimension: 1536                                 # text-embedding-3-small = 1536
+      # DashScope-compatible endpoints accept at most 10 input strings per request.
+      batch-size: ${RAG_EMBEDDING_BATCH_SIZE:10}
     chunk:
       default-size: 500
       default-overlap: 50
@@ -140,10 +128,19 @@ myagent:
     retrieval:
       default-top-k: 5
       max-top-k: 20
-      similarity-threshold: 0.7
-    redis:
-      index-name: idx:rag_chunks
-      key-prefix: "rag:chunk:"
+      similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.7}
+    qdrant:
+      url: ${RAG_QDRANT_URL:http://localhost:6333}
+      collection-name: ${RAG_QDRANT_COLLECTION:rag_chunks}
+      api-key: ${RAG_QDRANT_API_KEY:}
+    milvus:
+      url: ${RAG_MILVUS_URL:http://localhost:19530}
+      collection-name: ${RAG_MILVUS_COLLECTION:rag_chunks}
+      token: ${RAG_MILVUS_TOKEN:}
+    weaviate:
+      url: ${RAG_WEAVIATE_URL:http://localhost:8080}
+      collection-name: ${RAG_WEAVIATE_COLLECTION:RagChunk}
+      api-key: ${RAG_WEAVIATE_API_KEY:}
 
   # Auth / Security (预留)
   auth:

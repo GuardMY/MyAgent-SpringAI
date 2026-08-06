@@ -5,7 +5,7 @@ import { Plus, Delete, Edit, Search, Upload, Refresh, Collection, Document, View
 import {
   getKnowledgeBases, createKnowledgeBase, updateKnowledgeBase, deleteKnowledgeBase,
   getDocuments, addDocument, uploadDocument, deleteDocument, getDocumentChunks,
-  searchKnowledgeBase, previewChunks,
+  searchKnowledgeBase, previewChunks, getRagStatus,
   type KnowledgeBase, type KnowledgeDocument, type KnowledgeChunk, type SearchResult
 } from '@/api/knowledge'
 
@@ -42,8 +42,13 @@ const searchQuery = ref('')
 const searchKeyword = ref('')
 const searchTopK = ref(5)
 const searchResults = ref<SearchResult[]>([])
-const formattedContext = ref('')
 const searching = ref(false)
+const hasSearched = ref(false)
+const useDefaultSimilarityThreshold = ref(true)
+const customSimilarityThreshold = ref(0.7)
+const defaultSimilarityThreshold = ref<number | null>(null)
+const appliedSimilarityThreshold = ref<number | null>(null)
+const thresholdSource = ref<string | null>(null)
 
 // Preview
 const previewContent = ref('')
@@ -55,11 +60,17 @@ const previewing = ref(false)
 // ── Computed ───────────────────────────────────────────────────────
 
 const selectedKb = computed(() => kbs.value.find(k => k.id === selectedKbId.value))
+const defaultSimilarityThresholdLabel = computed(() => {
+  if (defaultSimilarityThreshold.value === null) {
+    return '服务端默认阈值'
+  }
+  return `服务端默认值：${formatSimilarityThreshold(defaultSimilarityThreshold.value)}`
+})
 
 // ── Lifecycle ──────────────────────────────────────────────────────
 
 onMounted(async () => {
-  await loadKbs()
+  await Promise.all([loadKbs(), loadDefaultSimilarityThreshold()])
 })
 
 watch(selectedKbId, async (newId) => {
@@ -75,6 +86,21 @@ async function loadKbs() {
     const res: any = await getKnowledgeBases()
     kbs.value = res.data || []
   } catch { /* error handled by interceptor */ }
+}
+
+async function loadDefaultSimilarityThreshold() {
+  try {
+    const res: any = await getRagStatus()
+    const threshold = toSimilarityThreshold(res.data?.config?.similarity_threshold)
+    if (threshold !== null) {
+      defaultSimilarityThreshold.value = threshold
+      if (useDefaultSimilarityThreshold.value) {
+        customSimilarityThreshold.value = threshold
+      }
+    }
+  } catch {
+    // The search request still uses the service-side default when this hint is unavailable.
+  }
 }
 
 function openCreateKb() {
@@ -224,14 +250,22 @@ async function doSearch() {
   }
   searching.value = true
   try {
+    const similarityThreshold = useDefaultSimilarityThreshold.value
+      ? undefined
+      : customSimilarityThreshold.value
     const res: any = await searchKnowledgeBase(
       selectedKbId.value,
       searchQuery.value,
       searchTopK.value,
       searchKeyword.value || undefined,
+      similarityThreshold,
     )
     searchResults.value = res.data.results || []
-    formattedContext.value = res.data.formattedContext || ''
+    appliedSimilarityThreshold.value = toSimilarityThreshold(res.data.appliedSimilarityThreshold)
+    thresholdSource.value = typeof res.data.thresholdSource === 'string'
+      ? res.data.thresholdSource
+      : null
+    hasSearched.value = true
   } catch { /* handled */ }
   finally { searching.value = false }
 }
@@ -273,6 +307,22 @@ function statusLabel(status: string) {
 
 function scorePercent(score: number) {
   return Math.round(score * 100)
+}
+
+function toSimilarityThreshold(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const threshold = Number(value)
+  return Number.isFinite(threshold) && threshold >= 0 && threshold <= 1
+    ? threshold
+    : null
+}
+
+function formatSimilarityThreshold(threshold: number) {
+  return threshold.toFixed(2)
+}
+
+function thresholdSourceLabel(source: string) {
+  return source === 'custom' ? '自定义' : '服务端默认'
 }
 
 function formatTime(t: string | null) {
@@ -450,8 +500,8 @@ function formatTime(t: string | null) {
 
         <!-- Tab: Search -->
         <div v-if="activeTab === 'search'" class="tab-content">
-          <el-row :gutter="12">
-            <el-col :span="16">
+          <el-row :gutter="12" class="search-main-controls">
+            <el-col :xs="24" :sm="24" :md="14" :lg="16">
               <el-input
                 v-model="searchQuery"
                 placeholder="输入查询内容，测试语义检索效果"
@@ -461,55 +511,88 @@ function formatTime(t: string | null) {
                 <template #prefix><el-icon><Search /></el-icon></template>
               </el-input>
             </el-col>
-            <el-col :span="4">
+            <el-col :xs="24" :sm="12" :md="5" :lg="4">
               <el-input v-model="searchKeyword" placeholder="关键词(可选)" clearable />
             </el-col>
-            <el-col :span="2">
-              <el-input-number v-model="searchTopK" :min="1" :max="20" size="default" />
+            <el-col :xs="12" :sm="6" :md="2" :lg="2">
+              <el-input-number v-model="searchTopK" :min="1" :max="20" size="default" class="search-number-input" />
             </el-col>
-            <el-col :span="2">
-              <el-button type="primary" :loading="searching" @click="doSearch" :icon="Search">
+            <el-col :xs="12" :sm="6" :md="3" :lg="2">
+              <el-button class="search-submit-button" type="primary" :loading="searching" @click="doSearch" :icon="Search">
                 检索
               </el-button>
             </el-col>
           </el-row>
 
-          <!-- Results -->
-          <div v-if="searchResults.length > 0" style="margin-top: 16px;">
-            <el-alert
-              :title="`找到 ${searchResults.length} 个相关片段`"
-              type="success"
-              :closable="false"
-              style="margin-bottom: 12px;"
+          <div class="search-threshold-controls">
+            <el-switch
+              v-model="useDefaultSimilarityThreshold"
+              active-text="使用服务端默认阈值"
+              inactive-text="自定义阈值"
             />
-            <div
-              v-for="(result, i) in searchResults"
-              :key="i"
-              class="search-result-card"
-            >
-              <div class="result-header">
-                <span class="result-index">#{{ i + 1 }}</span>
-                <el-progress
-                  :percentage="scorePercent(result.score)"
-                  :stroke-width="6"
-                  :show-text="true"
-                  style="flex: 1; margin: 0 12px;"
-                >
-                  <template #default="{ percentage }">
-                    <span class="progress-label">{{ percentage }}%</span>
-                  </template>
-                </el-progress>
-              </div>
-              <div class="result-content">{{ result.metadata?.content || '(无内容)' }}</div>
-              <div class="result-meta">
-                <el-tag size="small" type="info">Doc: {{ result.metadata?.doc_id }}</el-tag>
-                <el-tag size="small" type="info">Chunk: {{ result.metadata?.chunk_index }}</el-tag>
-              </div>
-            </div>
+            <span v-if="useDefaultSimilarityThreshold" class="threshold-hint">
+              {{ defaultSimilarityThresholdLabel }}
+            </span>
+            <el-input-number
+              v-else
+              v-model="customSimilarityThreshold"
+              :min="0"
+              :max="1"
+              :step="0.01"
+              :precision="2"
+              controls-position="right"
+              class="similarity-threshold-input"
+              aria-label="相似度阈值"
+            />
           </div>
 
-          <div v-if="searchResults.length === 0 && formattedContext" style="margin-top: 16px;">
-            <el-empty description="未找到相关文档片段" />
+          <!-- Results -->
+          <div v-if="hasSearched" class="search-results">
+            <div
+              v-if="appliedSimilarityThreshold !== null || thresholdSource"
+              class="search-threshold-summary"
+            >
+              <el-tag v-if="appliedSimilarityThreshold !== null" size="small" type="info">
+                生效阈值：{{ formatSimilarityThreshold(appliedSimilarityThreshold) }}
+              </el-tag>
+              <el-tag v-if="thresholdSource" size="small" type="info">
+                阈值来源：{{ thresholdSourceLabel(thresholdSource) }}
+              </el-tag>
+            </div>
+
+            <template v-if="searchResults.length > 0">
+              <el-alert
+                :title="`找到 ${searchResults.length} 个相关片段`"
+                type="success"
+                :closable="false"
+                style="margin-bottom: 12px;"
+              />
+              <div
+                v-for="(result, i) in searchResults"
+                :key="i"
+                class="search-result-card"
+              >
+                <div class="result-header">
+                  <span class="result-index">#{{ i + 1 }}</span>
+                  <el-progress
+                    :percentage="scorePercent(result.score)"
+                    :stroke-width="6"
+                    :show-text="true"
+                    style="flex: 1; margin: 0 12px;"
+                  >
+                    <template #default="{ percentage }">
+                      <span class="progress-label">{{ percentage }}%</span>
+                    </template>
+                  </el-progress>
+                </div>
+                <div class="result-content">{{ result.metadata?.content || '(无内容)' }}</div>
+                <div class="result-meta">
+                  <el-tag size="small" type="info">Doc: {{ result.metadata?.doc_id }}</el-tag>
+                  <el-tag size="small" type="info">Chunk: {{ result.metadata?.chunk_index }}</el-tag>
+                </div>
+              </div>
+            </template>
+            <el-empty v-else description="未找到相关文档片段" />
           </div>
         </div>
       </template>
@@ -789,6 +872,47 @@ function formatTime(t: string | null) {
 }
 
 /* ── Search Results ───────────────────────────────────────────────── */
+.search-main-controls {
+  margin-bottom: 4px;
+}
+
+.search-main-controls :deep(.el-col) {
+  margin-bottom: 12px;
+}
+
+.search-number-input,
+.search-submit-button {
+  width: 100%;
+}
+
+.search-threshold-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
+.threshold-hint {
+  font-size: 12px;
+  color: #909399;
+}
+
+.similarity-threshold-input {
+  width: min(100%, 200px);
+}
+
+.search-results {
+  margin-top: 16px;
+}
+
+.search-threshold-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 .search-result-card {
   background: #fff;
   border: 1px solid #ebeef5;
@@ -830,5 +954,16 @@ function formatTime(t: string | null) {
 .result-meta {
   display: flex;
   gap: 6px;
+}
+
+@media (max-width: 767px) {
+  .search-threshold-controls {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .similarity-threshold-input {
+    width: 100%;
+  }
 }
 </style>

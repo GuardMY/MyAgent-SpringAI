@@ -6,7 +6,7 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 文档分块实体 (向量存储在 Redis Stack)
+ * 文档分块实体 (向量存储在所选向量数据库)
  */
 @Data
 @TableName("knowledge_chunk")
@@ -23,7 +23,7 @@ public class KnowledgeChunk {
 
     private String content;
 
-    /** Redis Stack 中对应向量的 Key: rag:chunk:{uuid} */
+    /** 所选向量数据库中对应的记录 ID */
     private String vectorId;
 
     private Integer tokenCount;

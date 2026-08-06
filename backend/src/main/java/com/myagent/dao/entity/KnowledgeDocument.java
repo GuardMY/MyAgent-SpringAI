@@ -31,6 +31,7 @@ public class KnowledgeDocument {
 
     private Integer chunkCount;
 
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String errorMsg;
 
     @TableLogic

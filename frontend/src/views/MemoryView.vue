@@ -9,7 +9,7 @@ const activeTab = ref('instant')
 
 const tabs = [
   { name: 'instant', label: '瞬时记忆', icon: 'Lightning' },
-  { name: 'short_term', label: '短期记忆', icon: 'Timer' },
+  { name: 'short_term', label: '会话历史', icon: 'Timer' },
   { name: 'long_term', label: '长期记忆', icon: 'Collection' },
 ]
 
@@ -26,7 +26,7 @@ async function loadMemory() {
 
 async function handleClear() {
   try {
-    await ElMessageBox.confirm('确定要清除记忆吗？短期和瞬时记忆将被清空，长期记忆会被保留。', '确认', {
+    await ElMessageBox.confirm('确定要清除记忆吗？当前会话历史和瞬时记忆将被清空，长期记忆会被保留。', '确认', {
       type: 'warning',
     })
     await clearMemory('default')
@@ -61,7 +61,7 @@ onMounted(() => loadMemory())
       </div>
       <div class="stat-card">
         <div class="stat-value">{{ stats.short_term_count || 0 }}</div>
-        <div class="stat-label">短期记忆</div>
+        <div class="stat-label">会话历史</div>
       </div>
       <div class="stat-card">
         <div class="stat-value">{{ stats.long_term_count || 0 }}</div>

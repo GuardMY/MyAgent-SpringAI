@@ -78,9 +78,9 @@ public class ContextManager {
                     .build());
         }
 
-        // 2. 加载记忆
-        List<MemoryEntry> memories = memoryManager.loadMemories(
-                sessionId, effectiveMaxTokens / 4, userId);
+        // 2. 加载长期记忆。短期会话历史已通过 history 参数加入，不能重复注入。
+        List<MemoryEntry> memories = memoryManager.loadLongTermMemories(
+                userId, effectiveMaxTokens / 4);
         String memoryContext = memoryManager.formatAsContext(memories);
         if (!memoryContext.isBlank()) {
             allMessages.add(ContextMessage.builder()

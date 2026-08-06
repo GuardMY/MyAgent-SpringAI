@@ -9,7 +9,6 @@ import com.myagent.core.llm.LlmResponse;
 import com.myagent.core.memory.MemoryManager;
 import com.myagent.core.statistics.TokenStatisticsService;
 import com.myagent.dao.dto.ChatResponse;
-import com.myagent.dao.entity.ChatMessage;
 import com.myagent.service.ToolCallingService.ToolCallingResult;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -44,7 +43,6 @@ public class AgentService {
     private final ContextManager contextManager;
     private final TokenStatisticsService tokenStatistics;
     private final ToolCallingService toolCallingService;
-    private final ChatService chatService;
 
     private static final String DEFAULT_SYSTEM_PROMPT = """
             你是一个智能助手，可以回答问题、提供建议、帮助用户完成任务。
@@ -391,54 +389,24 @@ public class AgentService {
     }
 
     private List<ContextManager.ContextMessage> loadHistory(String sessionId, String currentMessage) {
-        List<com.myagent.core.memory.MemoryEntry> entries = memoryManager.loadMemories(
-                sessionId, 100000, "default");
+        List<com.myagent.core.memory.MemoryEntry> entries = new ArrayList<>(
+                memoryManager.loadConversationHistory(sessionId, 100000));
 
+        // ChatController persists the current user message before invoking the agent.
+        // ContextManager adds it as the latest message, so remove only that newest row.
         if (!entries.isEmpty()) {
-            return entries.stream()
-                    // MemoryManager ranks entries by weight for retrieval.  A
-                    // chat transcript must be sent to the model chronologically.
-                    .sorted(Comparator.comparing(
-                            com.myagent.core.memory.MemoryEntry::getCreateTime,
-                            Comparator.nullsLast(Comparator.naturalOrder())))
-                    .map(e -> ContextManager.ContextMessage.builder()
-                            .role(e.getRole())
-                            .content(e.getContent())
-                            .priority(50)
-                            .source("history")
-                            .build())
-                    .collect(Collectors.toList());
+            int lastIndex = entries.size() - 1;
+            com.myagent.core.memory.MemoryEntry latest = entries.get(lastIndex);
+            if ("user".equals(latest.getRole())
+                    && Objects.equals(latest.getContent(), currentMessage)) {
+                entries.remove(lastIndex);
+            }
         }
 
-        // Memory is intentionally ephemeral (JVM/Redis TTL).  Restore the
-        // durable conversation after a restart so later turns still have
-        // context.  ChatController persists the current user message before
-        // invoking the agent, therefore remove only the newest matching user
-        // row from this fallback before ContextManager adds currentMessage.
-        Long numericSessionId;
-        try {
-            numericSessionId = Long.valueOf(sessionId);
-        } catch (Exception ignored) {
-            return List.of();
-        }
-
-        List<ChatMessage> persisted = new ArrayList<>(
-                chatService.getSessionMessages(numericSessionId, 100000));
-        if (persisted.isEmpty()) {
-            return List.of();
-        }
-
-        int lastIndex = persisted.size() - 1;
-        ChatMessage latest = persisted.get(lastIndex);
-        if ("user".equals(latest.getRole())
-                && Objects.equals(latest.getContent(), currentMessage)) {
-            persisted.remove(lastIndex);
-        }
-
-        return persisted.stream()
-                .map(m -> ContextManager.ContextMessage.builder()
-                        .role(m.getRole())
-                        .content(m.getContent())
+        return entries.stream()
+                .map(entry -> ContextManager.ContextMessage.builder()
+                        .role(entry.getRole())
+                        .content(entry.getContent())
                         .priority(50)
                         .source("history")
                         .build())

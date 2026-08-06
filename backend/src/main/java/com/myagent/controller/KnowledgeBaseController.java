@@ -200,27 +200,42 @@ public class KnowledgeBaseController {
         String query = (String) body.get("query");
         int topK = body.containsKey("topK") ? ((Number) body.get("topK")).intValue() : 5;
         String keyword = (String) body.get("keyword");
+        Double requestedThreshold = readSimilarityThreshold(body);
+        double appliedThreshold = ragService.resolveSimilarityThreshold(requestedThreshold);
 
         List<VectorStore.SearchResult> results;
         if (keyword != null && !keyword.isBlank()) {
-            results = ragService.hybridSearch(kbId, query, keyword, topK);
+            results = ragService.hybridSearch(kbId, query, keyword, topK, requestedThreshold);
         } else {
-            results = ragService.searchByKb(kbId, query, topK);
+            results = ragService.searchByKb(kbId, query, topK, requestedThreshold);
         }
 
         String formattedContext = ragService.formatResults(results);
 
-        return ApiResponse.success(Map.of(
-                "query", query,
-                "kbId", kbId,
-                "topK", topK,
-                "results", results,
-                "resultCount", results.size(),
-                "formattedContext", formattedContext
-        ));
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("query", query);
+        response.put("kbId", kbId);
+        response.put("topK", topK);
+        response.put("appliedSimilarityThreshold", appliedThreshold);
+        response.put("thresholdSource", requestedThreshold == null ? "default" : "custom");
+        response.put("results", results);
+        response.put("resultCount", results.size());
+        response.put("formattedContext", formattedContext);
+        return ApiResponse.success(response);
     }
 
     // ── Helpers ─────────────────────────────────────────────────────
+
+    private Double readSimilarityThreshold(Map<String, Object> body) {
+        Object rawThreshold = body.get("similarityThreshold");
+        if (rawThreshold == null) {
+            return null;
+        }
+        if (rawThreshold instanceof Number number) {
+            return number.doubleValue();
+        }
+        throw new IllegalArgumentException("similarityThreshold 必须是数字");
+    }
 
     static Map<String, Object> kbToMap(KnowledgeBase kb) {
         Map<String, Object> m = new LinkedHashMap<>();
