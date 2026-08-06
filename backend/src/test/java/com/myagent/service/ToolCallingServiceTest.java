@@ -1,12 +1,15 @@
 package com.myagent.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.myagent.config.ContextConfig;
+import com.myagent.config.ToolCallingConfig;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import com.myagent.plugin.tool.ToolRegistry;
+import com.myagent.plugin.tool.ToolResultStore;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 
@@ -40,7 +43,9 @@ class ToolCallingServiceTest {
                         Map.of("resultCount", 10, "relevantCount", 0, "evidenceFound", false)));
 
         ScriptedClient client = new ScriptedClient();
-        ToolCallingService service = new ToolCallingService(toolRegistry, new ObjectMapper());
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
 
         ToolCallingService.ToolCallingResult result = service.executeWithTools(
                 client, "test-model", "base system prompt", "current question", List.of());
@@ -77,7 +82,9 @@ class ToolCallingServiceTest {
                         Map.of("resultCount", 10, "relevantCount", 0, "evidenceFound", false)));
 
         ScriptedClient client = new ScriptedClient();
-        ToolCallingService service = new ToolCallingService(toolRegistry, new ObjectMapper());
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
 
         List<String> events = service.executeWithToolsStream(
                         client, "test-model", "base system prompt", "current question", List.of())
@@ -112,7 +119,9 @@ class ToolCallingServiceTest {
                         Map.of("resultCount", 10, "relevantCount", 0, "evidenceFound", false)));
 
         OneSearchThenTextClient client = new OneSearchThenTextClient();
-        ToolCallingService service = new ToolCallingService(toolRegistry, new ObjectMapper());
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
 
         ToolCallingService.ToolCallingResult result = service.executeWithTools(
                 client, "test-model", "base system prompt", "current question", List.of());
@@ -142,7 +151,9 @@ class ToolCallingServiceTest {
         when(toolRegistry.executeTool(eq("web_search"), any())).thenReturn(
                 ToolExecutor.ToolResult.ok("result", 1));
 
-        ToolCallingService service = new ToolCallingService(toolRegistry, new ObjectMapper());
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
         List<String> events = service.executeWithToolsStream(
                         new OverBudgetBatchClient(), "test-model", "base system prompt",
                         "current question", List.of())
@@ -157,6 +168,157 @@ class ToolCallingServiceTest {
         assertThat(events).anySatisfy(event -> assertThat(event)
                 .contains("工具调用预算已用完"));
         verify(toolRegistry, times(3)).executeTool(eq("web_search"), any());
+    }
+
+    @Test
+    void reusesResultForDuplicateToolCallWithinOneRequest() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("web_search")
+                .description("search")
+                .parametersSchema(Map.of("type", "object"))
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(definition));
+        when(toolRegistry.getExecutor("web_search")).thenReturn(executor);
+        when(toolRegistry.executeTool(eq("web_search"), any())).thenReturn(
+                ToolExecutor.ToolResult.ok("result", 1));
+
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
+
+        ToolCallingService.ToolCallingResult result = service.executeWithTools(
+                new DuplicateCallClient(), "test-model", "base system prompt",
+                "current question", List.of());
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.getFinalContent()).isEqualTo("final answer");
+        assertThat(result.getToolCallRecords()).hasSize(1);
+        verify(toolRegistry, times(1)).executeTool(eq("web_search"), any());
+    }
+
+    @Test
+    void blocksUnapprovedToolBeforeExecution() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("send_email")
+                .description("send email")
+                .parametersSchema(Map.of("type", "object"))
+                .requiresApproval(true)
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(definition));
+        when(toolRegistry.getExecutor("send_email")).thenReturn(executor);
+        when(toolRegistry.getTool("send_email")).thenReturn(definition);
+
+        ToolCallingConfig config = new ToolCallingConfig();
+        config.setApprovalPolicy("block-unapproved");
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                config, new ToolResultStore());
+
+        ToolCallingService.ToolCallingResult result = service.executeWithTools(
+                new SingleCallClient(), "test-model", "base system prompt",
+                "current question", List.of());
+
+        assertThat(result.isSuccess()).isTrue();
+        assertThat(result.getFinalContent()).isEqualTo("final answer");
+        assertThat(result.getToolCallRecords()).hasSize(1);
+        assertThat(result.getToolCallRecords().get(0).isSuccess()).isFalse();
+        assertThat(result.getToolCallRecords().get(0).getResult())
+                .contains("需要审批");
+        verify(toolRegistry, org.mockito.Mockito.never()).executeTool(eq("send_email"), any());
+    }
+
+    @Test
+    void stopsWhenTotalTokenBudgetExceeded() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("web_search")
+                .description("search")
+                .parametersSchema(Map.of("type", "object"))
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(definition));
+        when(toolRegistry.getExecutor("web_search")).thenReturn(executor);
+        when(toolRegistry.executeTool(eq("web_search"), any())).thenReturn(
+                ToolExecutor.ToolResult.ok("result", 1));
+
+        ToolCallingConfig config = new ToolCallingConfig();
+        config.setMaxTotalTokens(1);
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                config, new ToolResultStore());
+
+        ToolCallingService.ToolCallingResult result = service.executeWithTools(
+                new BudgetExceededClient(), "test-model", "base system prompt",
+                "current question", List.of());
+
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getFinalContent()).contains("Token 预算已用完");
+        assertThat(result.getToolCallRecords()).isEmpty();
+        verify(toolRegistry, org.mockito.Mockito.never()).executeTool(eq("web_search"), any());
+    }
+
+    @Test
+    void streamReusesResultForDuplicateToolCall() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("web_search")
+                .description("search")
+                .parametersSchema(Map.of("type", "object"))
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(definition));
+        when(toolRegistry.getExecutor("web_search")).thenReturn(executor);
+        when(toolRegistry.executeTool(eq("web_search"), any())).thenReturn(
+                ToolExecutor.ToolResult.ok("result", 1));
+
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
+
+        List<String> events = service.executeWithToolsStream(
+                        new DuplicateCallClient(), "test-model", "base system prompt",
+                        "current question", List.of())
+                .collectList()
+                .block();
+
+        assertThat(events).isNotNull();
+        assertThat(events).anySatisfy(event -> assertThat(event)
+                .contains("检测到重复工具调用，复用已有结果"));
+        verify(toolRegistry, times(1)).executeTool(eq("web_search"), any());
+    }
+
+    @Test
+    void streamBlocksUnapprovedTool() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition definition = ToolDefinition.builder()
+                .name("send_email")
+                .description("send email")
+                .parametersSchema(Map.of("type", "object"))
+                .requiresApproval(true)
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(definition));
+        when(toolRegistry.getExecutor("send_email")).thenReturn(executor);
+        when(toolRegistry.getTool("send_email")).thenReturn(definition);
+
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
+
+        List<String> events = service.executeWithToolsStream(
+                        new SingleCallClient(), "test-model", "base system prompt",
+                        "current question", List.of())
+                .collectList()
+                .block();
+
+        assertThat(events).isNotNull();
+        assertThat(events).anySatisfy(event -> assertThat(event)
+                .contains("工具需要审批，已被阻止执行: send_email"));
+        verify(toolRegistry, org.mockito.Mockito.never()).executeTool(eq("send_email"), any());
     }
 
     private static class ScriptedClient extends BaseLlmClient {
@@ -320,6 +482,140 @@ class ToolCallingServiceTest {
                     .name("web_search")
                     .arguments("{\"query\":\"query\"}")
                     .build();
+        }
+    }
+
+    private static class DuplicateCallClient extends BaseLlmClient {
+        private int toolRound;
+
+        @Override
+        public LlmResponse chatSync(LlmParam param) {
+            if (param.getTools() != null && !param.getTools().isEmpty()) {
+                toolRound++;
+                return LlmResponse.builder()
+                        .toolCalls(List.of(LlmResponse.ToolCall.builder()
+                                .id("call-dup-" + toolRound)
+                                .name("web_search")
+                                .arguments("{\"query\":\"same-query\"}")
+                                .build()))
+                        .tokenUsage(LlmResponse.TokenUsage.builder().totalTokens(1).build())
+                        .success(true)
+                        .build();
+            }
+            return LlmResponse.builder()
+                    .content("final answer")
+                    .success(true)
+                    .build();
+        }
+
+        @Override
+        public Flux<String> chatStream(LlmParam param) {
+            return Flux.just("final answer");
+        }
+
+        @Override
+        protected boolean doHealthCheck() {
+            return true;
+        }
+
+        @Override
+        public void refreshConfig() {
+        }
+
+        @Override
+        public String getModelName() {
+            return "test-model";
+        }
+
+        @Override
+        public String getProviderName() {
+            return "test";
+        }
+    }
+
+    private static class SingleCallClient extends BaseLlmClient {
+        private boolean calledTool;
+
+        @Override
+        public LlmResponse chatSync(LlmParam param) {
+            if (param.getTools() != null && !param.getTools().isEmpty() && !calledTool) {
+                calledTool = true;
+                return LlmResponse.builder()
+                        .toolCalls(List.of(LlmResponse.ToolCall.builder()
+                                .id("call-1")
+                                .name("send_email")
+                                .arguments("{\"to\":\"a@b.com\",\"subject\":\"hi\",\"content\":\"hello\"}")
+                                .build()))
+                        .success(true)
+                        .build();
+            }
+            return LlmResponse.builder()
+                    .content("final answer")
+                    .success(true)
+                    .build();
+        }
+
+        @Override
+        public Flux<String> chatStream(LlmParam param) {
+            return Flux.just("final answer");
+        }
+
+        @Override
+        protected boolean doHealthCheck() {
+            return true;
+        }
+
+        @Override
+        public void refreshConfig() {
+        }
+
+        @Override
+        public String getModelName() {
+            return "test-model";
+        }
+
+        @Override
+        public String getProviderName() {
+            return "test";
+        }
+    }
+
+    private static class BudgetExceededClient extends BaseLlmClient {
+        @Override
+        public LlmResponse chatSync(LlmParam param) {
+            return LlmResponse.builder()
+                    .toolCalls(List.of(LlmResponse.ToolCall.builder()
+                            .id("call-1")
+                            .name("web_search")
+                            .arguments("{\"query\":\"query\"}")
+                            .build()))
+                    .tokenUsage(LlmResponse.TokenUsage.builder().totalTokens(1).build())
+                    .success(true)
+                    .build();
+        }
+
+        @Override
+        public Flux<String> chatStream(LlmParam param) {
+            return Flux.just("final answer");
+        }
+
+        @Override
+        protected boolean doHealthCheck() {
+            return true;
+        }
+
+        @Override
+        public void refreshConfig() {
+        }
+
+        @Override
+        public String getModelName() {
+            return "test-model";
+        }
+
+        @Override
+        public String getProviderName() {
+            return "test";
         }
     }
 }

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 消息实体
@@ -27,6 +28,10 @@ public class ChatMessage {
     private String intentType;
 
     private String metadataJson;
+
+    /** 关联的工具调用记录（非表字段，API 返回时由 ChatService 填充） */
+    @TableField(exist = false)
+    private List<ToolCallRecordEntity> toolCalls;
 
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;

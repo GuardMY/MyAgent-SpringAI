@@ -172,6 +172,9 @@ onMounted(() => loadData())
               <span v-if="tool.requireAuth" class="auth-badge">
                 <el-icon :size="14"><Lock /></el-icon>
               </span>
+              <span v-if="tool.requiresApproval" class="auth-badge">
+                <el-tag type="warning" size="small" effect="plain">需审批</el-tag>
+              </span>
               <span class="timeout-badge">{{ tool.timeout }}ms</span>
               <el-button
                 text
@@ -248,6 +251,7 @@ onMounted(() => loadData())
           </el-descriptions-item>
           <el-descriptions-item label="超时时间">{{ detailTool.timeout }}ms</el-descriptions-item>
           <el-descriptions-item label="需要认证">{{ detailTool.requireAuth ? '是' : '否' }}</el-descriptions-item>
+          <el-descriptions-item label="需要审批">{{ detailTool.requiresApproval ? '是' : '否' }}</el-descriptions-item>
         </el-descriptions>
 
         <div style="margin-top: 16px">

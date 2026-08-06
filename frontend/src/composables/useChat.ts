@@ -32,17 +32,6 @@ function parseReasoningFromMetadata(metadataJson?: string): string {
   }
 }
 
-/** 从后端 metadataJson 中恢复工具调用摘要（刷新后展示检索证据状态） */
-function parseToolCallsFromMetadata(metadataJson?: string): ToolCallInfo[] | undefined {
-  if (!metadataJson) return undefined
-  try {
-    const calls = JSON.parse(metadataJson)?.toolCalls
-    return Array.isArray(calls) ? calls as ToolCallInfo[] : undefined
-  } catch {
-    return undefined
-  }
-}
-
 /** 工具调用日志项（流式过程中实时展示） */
 export interface ToolLogItem {
   id: number
@@ -164,6 +153,7 @@ export function useChat() {
         arguments: log.arguments !== undefined ? JSON.stringify(log.arguments) : undefined,
         success: log.status === 'success',
         durationMs: log.durationMs || 0,
+        result: log.result,
         round: log.round,
         evidenceFound: log.evidenceFound,
         resultCount: log.resultCount,
@@ -193,6 +183,7 @@ export function useChat() {
         // outcome of the tool invocation. Preserve it as metadata below.
         target.status = event.success ? 'success' : 'error'
         target.durationMs = event.durationMs
+        target.arguments = event.arguments !== undefined ? event.arguments : target.arguments
         target.result = event.result
         target.evidenceFound = event.evidenceFound
         target.resultCount = event.resultCount
@@ -636,7 +627,7 @@ export function useChat() {
         ...m,
         // 刷新后从后端 metadataJson 恢复思考过程
         reasoning: m.reasoning || parseReasoningFromMetadata(m.metadataJson) || '',
-        toolCalls: m.toolCalls || parseToolCallsFromMetadata(m.metadataJson),
+        toolCalls: m.toolCalls,
       })) as any)
       // 清除所有历史错误
       chatStore.messageErrors = []

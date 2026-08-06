@@ -4,6 +4,7 @@ import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * LLM客户端抽象基类
@@ -40,6 +41,14 @@ public abstract class BaseLlmClient {
      * 流式对话 (返回Flux<String>流)
      */
     public abstract Flux<String> chatStream(LlmParam param);
+
+    /**
+     * 流式对话，并在 provider 返回 token 用量时回调。
+     * 默认实现不收集用量；各客户端可覆写以透传真实 usage。
+     */
+    public Flux<String> chatStream(LlmParam param, Consumer<LlmResponse.TokenUsage> usageSink) {
+        return chatStream(param);
+    }
 
     /**
      * 模型健康校验 (带缓存，30秒内返回缓存结果)

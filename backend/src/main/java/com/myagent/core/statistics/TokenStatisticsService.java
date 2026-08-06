@@ -24,8 +24,16 @@ public class TokenStatisticsService {
      * 记录一次LLM调用
      */
     public void record(String provider, String model, long tokens, boolean success, long durationMs) {
+        record(provider, model, tokens, success, durationMs, 0);
+    }
+
+    /**
+     * 记录一次LLM调用（含缓存命中统计）
+     */
+    public void record(String provider, String model, long tokens, boolean success, long durationMs,
+                       long cachedTokens) {
         ProviderStats providerStats = stats.computeIfAbsent(provider, k -> new ProviderStats());
-        providerStats.record(model, tokens, success, durationMs);
+        providerStats.record(model, tokens, success, durationMs, cachedTokens);
     }
 
     /**
@@ -43,6 +51,7 @@ public class TokenStatisticsService {
         result.put("successful_requests", ps.successfulRequests.get());
         result.put("failed_requests", ps.failedRequests.get());
         result.put("total_tokens", ps.totalTokens.get());
+        result.put("total_cached_tokens", ps.totalCachedTokens.get());
         result.put("total_duration_ms", ps.totalDurationMs.get());
         result.put("avg_duration_ms", ps.getAvgDurationMs());
         result.put("success_rate", ps.getSuccessRate());
@@ -63,6 +72,7 @@ public class TokenStatisticsService {
         long totalSuccess = 0;
         long totalFailed = 0;
         long totalTokens = 0;
+        long totalCachedTokens = 0;
         long totalDurationMs = 0;
 
         for (ProviderStats ps : stats.values()) {
@@ -70,6 +80,7 @@ public class TokenStatisticsService {
             totalSuccess += ps.successfulRequests.get();
             totalFailed += ps.failedRequests.get();
             totalTokens += ps.totalTokens.get();
+            totalCachedTokens += ps.totalCachedTokens.get();
             totalDurationMs += ps.totalDurationMs.get();
         }
 
@@ -78,6 +89,7 @@ public class TokenStatisticsService {
                 "successful_requests", totalSuccess,
                 "failed_requests", totalFailed,
                 "total_tokens", totalTokens,
+                "total_cached_tokens", totalCachedTokens,
                 "total_duration_ms", totalDurationMs,
                 "overall_success_rate", totalRequests > 0
                         ? String.format("%.2f%%", 100.0 * totalSuccess / totalRequests)
@@ -110,13 +122,14 @@ public class TokenStatisticsService {
         final AtomicLong successfulRequests = new AtomicLong(0);
         final AtomicLong failedRequests = new AtomicLong(0);
         final AtomicLong totalTokens = new AtomicLong(0);
+        final AtomicLong totalCachedTokens = new AtomicLong(0);
         final AtomicLong totalDurationMs = new AtomicLong(0);
         volatile Instant lastUpdated = Instant.now();
 
         /** 每个模型的token统计 */
         final Map<String, AtomicLong> modelTokens = new ConcurrentHashMap<>();
 
-        void record(String model, long tokens, boolean success, long durationMs) {
+        void record(String model, long tokens, boolean success, long durationMs, long cachedTokens) {
             totalRequests.incrementAndGet();
             if (success) {
                 successfulRequests.incrementAndGet();
@@ -124,6 +137,7 @@ public class TokenStatisticsService {
                 failedRequests.incrementAndGet();
             }
             totalTokens.addAndGet(tokens);
+            totalCachedTokens.addAndGet(cachedTokens);
             totalDurationMs.addAndGet(durationMs);
 
             if (model != null) {

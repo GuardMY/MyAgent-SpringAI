@@ -46,6 +46,10 @@ public class ChatResponse {
         private long promptTokens;
         private long completionTokens;
         private long totalTokens;
+        /** 从 LLM 缓存读取的输入 token（如 OpenAI cached_tokens） */
+        private long cachedTokens;
+        /** 写入 LLM 缓存的输入 token（如 OpenAI cache_write_tokens） */
+        private long cacheWriteTokens;
     }
 
     /**
@@ -56,6 +60,8 @@ public class ChatResponse {
     @NoArgsConstructor
     @AllArgsConstructor
     public static class ToolCallInfo {
+        /** 工具调用轮次 */
+        private Integer round;
         /** 工具名称 */
         private String toolName;
         /** 调用参数 */
@@ -64,6 +70,8 @@ public class ChatResponse {
         private boolean success;
         /** 耗时(ms) */
         private long durationMs;
+        /** 工具返回结果（含错误信息） */
+        private String result;
         /** 搜索工具是否返回了可直接支持结论的证据；非搜索工具为 null */
         private Boolean evidenceFound;
         /** 搜索工具返回的页面数量；非搜索工具为 null */

@@ -394,6 +394,7 @@ public class McpClientTool implements ToolExecutor {
                 ))
                 .category("mcp")
                 .requireAuth(true)
+                .requiresApproval(true)
                 .enabled(true)
                 .timeout(config.getTimeout())
                 .build();

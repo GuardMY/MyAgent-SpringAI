@@ -5,6 +5,7 @@ import { useChatStore } from '@/stores/chat'
 import { useChat } from '@/composables/useChat'
 import ChatPanel from '@/components/chat/ChatPanel.vue'
 import ChatInput from '@/components/chat/ChatInput.vue'
+import ChatSidebar from '@/components/chat/ChatSidebar.vue'
 
 const route = useRoute()
 const chatStore = useChatStore()
@@ -40,20 +41,31 @@ onMounted(async () => {
 
 <template>
   <div class="chat-view">
-    <ChatPanel @retry="handleRetry" />
-    <ChatInput
-      :stream-mode="streamMode"
-      @send="handleSend"
-      @update:stream-mode="(val: boolean) => streamMode = val"
-    />
+    <div class="chat-main">
+      <ChatPanel @retry="handleRetry" />
+      <ChatInput
+        :stream-mode="streamMode"
+        @send="handleSend"
+        @update:stream-mode="(val: boolean) => streamMode = val"
+      />
+    </div>
+    <ChatSidebar />
   </div>
 </template>
 
 <style scoped>
 .chat-view {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   height: 100%;
+  overflow: hidden;
+}
+
+.chat-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
 }
 </style>

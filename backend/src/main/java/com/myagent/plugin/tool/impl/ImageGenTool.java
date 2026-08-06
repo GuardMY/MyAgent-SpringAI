@@ -184,6 +184,7 @@ public class ImageGenTool implements ToolExecutor {
                 ))
                 .category("api")
                 .requireAuth(true)
+                .requiresApproval(true)
                 .enabled(true)
                 .timeout(config.getTimeout())
                 .build();

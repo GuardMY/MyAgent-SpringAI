@@ -4,8 +4,10 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { UserFilled, Cpu, Refresh, VideoPause } from '@element-plus/icons-vue'
 import TokenUsage from '@/components/agent/TokenUsage.vue'
-import { useChatStore } from '@/stores/chat'
+import type { ToolCallInfo } from '@/api/chat'
 import type { ToolLogItem } from '@/composables/useChat'
+import ToolCallList from './ToolCallList.vue'
+import type { ToolCallItem } from './ToolCallDetailDialog.vue'
 
 const props = defineProps<{
   role: string
@@ -23,6 +25,8 @@ const props = defineProps<{
   isStreaming?: boolean
   /** 当前流式轮的工具调用日志 */
   toolLogs?: ToolLogItem[]
+  /** 已完成并持久化的工具调用记录 */
+  toolCalls?: ToolCallInfo[]
   /** 当前工具执行状态提示 */
   toolStatus?: string
 }>()
@@ -34,8 +38,6 @@ const emit = defineEmits<{
 
 /** 思考过程折叠框是否展开（默认折叠） */
 const showReasoning = ref(false)
-
-const chatStore = useChatStore()
 
 const roleLabel = computed(() => {
   return props.role === 'user' ? '你' : 'AI'
@@ -140,44 +142,37 @@ const showWaiting = computed(() => {
   return props.isStreaming && !props.reasoning && !props.content
 })
 
-// ========== 工具调用日志 ==========
+// ========== 工具调用展示 ==========
 
-/** 工具日志状态图标 */
-function toolStatusIcon(log: ToolLogItem): string {
-  if (log.status === 'running') return '⏳'
-  return log.status === 'success' ? '✅' : '❌'
-}
-
-/** 工具日志状态文本 */
-function toolStatusText(log: ToolLogItem): string {
-  if (log.status === 'running') return '执行中...'
-  if (log.status === 'success') {
-    const details = [
-      log.resultCount !== undefined ? `${log.resultCount} 条结果` : undefined,
-      log.durationMs !== undefined ? `${log.durationMs}ms` : undefined,
-    ].filter((detail): detail is string => detail !== undefined)
-    return details.length ? `调用完成 (${details.join('，')})` : '调用完成'
+/** 流式日志与历史持久化记录统一成 ToolCallList 需要的结构 */
+const displayToolItems = computed<ToolCallItem[]>(() => {
+  if (props.isStreaming) {
+    return (props.toolLogs || []).map(log => ({
+      id: log.id,
+      round: log.round,
+      name: log.name,
+      arguments: log.arguments,
+      status: log.status,
+      durationMs: log.durationMs,
+      result: log.result,
+      evidenceFound: log.evidenceFound,
+      resultCount: log.resultCount,
+      relevantCount: log.relevantCount,
+    }))
   }
-  return `失败 (${log.durationMs ?? 0}ms)`
-}
-
-/** 工具参数摘要 */
-function toolArgsSummary(log: ToolLogItem): string {
-  if (!log.arguments) return ''
-  try {
-    const args = typeof log.arguments === 'string'
-      ? JSON.parse(log.arguments)
-      : log.arguments
-    const parts = Object.entries(args as Record<string, unknown>)
-      .map(([k, v]) => `${k}=${String(v).slice(0, 60)}`)
-    return parts.length ? parts.join(', ') : ''
-  } catch {
-    return String(log.arguments).slice(0, 80)
-  }
-}
-
-/** 是否展示工具调用状态提示 */
-const hasToolStatus = computed(() => props.toolStatus && (props.toolLogs || []).some(l => l.status === 'running'))
+  return (props.toolCalls || []).map((call, index) => ({
+    id: props.messageId !== undefined ? `msg-${props.messageId}-${call.toolName}-${index}` : `${call.toolName}-${index}`,
+    round: call.round,
+    name: call.toolName,
+    arguments: call.arguments,
+    status: call.success ? 'success' : 'error',
+    durationMs: call.durationMs,
+    result: call.result,
+    evidenceFound: call.evidenceFound,
+    resultCount: call.resultCount,
+    relevantCount: call.relevantCount,
+  }))
+})
 
 // 思考阶段自动展开思考框；正文开始后自动折叠
 watch(
@@ -267,23 +262,14 @@ watch(
             </Transition>
           </div>
 
-          <!-- 工具调用过程（实时日志） -->
-          <div v-if="toolLogs && toolLogs.length > 0" class="tool-calls-section">
-            <div
-              v-for="log in toolLogs"
-              :key="log.id"
-              class="tool-call-item"
-              :class="`is-${log.status}`"
-            >
-              <span class="tool-call-icon">{{ toolStatusIcon(log) }}</span>
-              <span class="tool-call-name">{{ log.name }}</span>
-              <span v-if="toolArgsSummary(log)" class="tool-call-args">{{ toolArgsSummary(log) }}</span>
-              <span class="tool-call-status">{{ toolStatusText(log) }}</span>
-            </div>
-            <div v-if="hasToolStatus" class="tool-status-line">
-              <span class="tool-status-dot" />{{ toolStatus }}
-            </div>
-          </div>
+          <!-- 工具调用过程/历史记录（流式中限制行数，结束后可点击查看详情） -->
+          <ToolCallList
+            v-if="displayToolItems.length > 0"
+            :items="displayToolItems"
+            :streaming="!!isStreaming"
+            :status-text="toolStatus"
+            :title="isStreaming ? '工具调用过程' : '工具调用记录'"
+          />
 
           <!-- 正常内容 -->
           <div
@@ -335,6 +321,7 @@ watch(
   display: flex;
   padding: 8px 20px;
   max-width: 100%;
+  scroll-margin-top: 12px;
 }
 
 .message-row.user {
@@ -655,93 +642,6 @@ watch(
   transform: translateY(-4px);
 }
 
-/* ========== 工具调用过程区域 ========== */
-.tool-calls-section {
-  margin-bottom: 12px;
-  border: 1px solid #e3e6ee;
-  border-radius: 8px;
-  background: #f8f9fc;
-  overflow: hidden;
-  animation: fadeInUp 0.2s ease;
-}
-
-.tool-call-item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
-  font-size: 13px;
-  border-bottom: 1px solid #eceef3;
-}
-
-.tool-call-item:last-child {
-  border-bottom: none;
-}
-
-.tool-call-icon {
-  flex-shrink: 0;
-  font-size: 13px;
-}
-
-.tool-call-name {
-  font-weight: 600;
-  color: var(--text-primary);
-  flex-shrink: 0;
-  font-family: 'JetBrains Mono', Consolas, monospace;
-  font-size: 12px;
-}
-
-.tool-call-args {
-  flex: 1;
-  min-width: 0;
-  color: var(--text-muted);
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tool-call-status {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.tool-call-item.is-running .tool-call-icon {
-  animation: pulse 1s infinite;
-}
-
-.tool-call-item.is-running .tool-call-status {
-  color: #7c3aed;
-}
-
-.tool-call-item.is-success .tool-call-status {
-  color: #67c23a;
-}
-
-.tool-call-item.is-error .tool-call-status {
-  color: #f56c6c;
-}
-
-.tool-status-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  font-size: 12px;
-  color: var(--text-muted);
-  background: #f3f4f8;
-}
-
-.tool-status-dot {
-  width: 6px;
-  height: 6px;
-  background: #7c3aed;
-  border-radius: 50%;
-  animation: pulse 1s infinite;
-  flex-shrink: 0;
-}
-
 /* 打字光标 */
 .cursor-blink {
   color: var(--primary-color);
@@ -754,11 +654,6 @@ watch(
 @keyframes blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
-}
-
-@keyframes pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
 }
 
 /* ========== Token用量 ========== */

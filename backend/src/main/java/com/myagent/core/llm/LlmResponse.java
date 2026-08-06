@@ -67,6 +67,12 @@ public class LlmResponse {
         private long promptTokens;
         private long completionTokens;
         private long totalTokens;
+        /** 从缓存读取的输入 token（OpenAI cached_tokens） */
+        @Builder.Default
+        private long cachedTokens = 0;
+        /** 写入缓存的输入 token（OpenAI cache_write_tokens） */
+        @Builder.Default
+        private long cacheWriteTokens = 0;
     }
 
     public static LlmResponse error(String errorMessage) {

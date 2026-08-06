@@ -72,6 +72,7 @@ export interface ToolResultEvent {
   type: 'tool_result'
   round: number
   name: string
+  arguments?: unknown
   success: boolean
   durationMs?: number
   result?: string
@@ -90,6 +91,7 @@ export interface ToolCallInfo {
   arguments?: string
   success: boolean
   durationMs: number
+  result?: string
   round?: number
   evidenceFound?: boolean
   resultCount?: number
@@ -233,6 +235,7 @@ export async function streamMessage(
           type: 'tool_result',
           round: typeof json.round === 'number' ? json.round : 0,
           name: typeof json.name === 'string' ? json.name : 'unknown',
+          arguments: json.arguments,
           success: json.success !== false,
           durationMs: typeof json.durationMs === 'number' ? json.durationMs : undefined,
           result: typeof json.result === 'string' ? json.result : undefined,

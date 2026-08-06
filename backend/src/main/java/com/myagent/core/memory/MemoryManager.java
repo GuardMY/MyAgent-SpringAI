@@ -57,7 +57,10 @@ public class MemoryManager {
             double newWeight = memoryWeight.calculate(entry);
             entry.setWeight(newWeight);
         });
-        result.sort(Comparator.comparingDouble(MemoryEntry::getWeight).reversed());
+        // 权重相同按 id 升序，保证跨轮次记忆块顺序稳定（避免缓存前缀抖动）
+        result.sort(Comparator.comparingDouble(MemoryEntry::getWeight)
+                .reversed()
+                .thenComparing(MemoryEntry::getId, Comparator.nullsLast(Comparator.naturalOrder())));
 
         log.debug("Long-term memories loaded: user={}, entries={}", userId, result.size());
         return result;

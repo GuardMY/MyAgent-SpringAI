@@ -6,6 +6,7 @@ export interface ToolDefinition {
   parametersSchema?: Record<string, any>
   category: string
   requireAuth: boolean
+  requiresApproval: boolean
   enabled: boolean
   timeout: number
 }

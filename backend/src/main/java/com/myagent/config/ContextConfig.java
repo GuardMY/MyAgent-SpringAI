@@ -31,4 +31,19 @@ public class ContextConfig {
             "remove-low-weight-history",
             "remove-duplicates"
     );
+
+    /** 工具结果超过该字符数时不再整段进上下文，改为暂存并按需取回 */
+    private int toolResultMaxChars = 4000;
+
+    /** 大工具结果进入上下文时保留的前缀预览字符数 */
+    private int toolResultPreviewChars = 1500;
+
+    /** 工具调用对话（不含系统提示）的 Token 水位，超过后清理旧工具结果 */
+    private int conversationTokenBudget = 32000;
+
+    /** 清理旧工具结果时始终保留的最近 N 条 */
+    private int keepLastToolResults = 2;
+
+    /** 是否生成并透传 prompt_cache_key 等缓存参数 */
+    private boolean promptCacheEnabled = true;
 }

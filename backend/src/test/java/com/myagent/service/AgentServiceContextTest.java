@@ -1,5 +1,6 @@
 package com.myagent.service;
 
+import com.myagent.config.ToolCallingConfig;
 import com.myagent.core.context.ContextManager;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmClientFactory;
@@ -50,7 +51,8 @@ class AgentServiceContextTest {
                         .build());
         when(toolCallingService.hasAvailableTools()).thenReturn(true);
         when(toolCallingService.executeWithTools(eq(client), eq("test-model"), anyString(),
-                eq("current question"), anyList()))
+                eq("current question"), anyList(),
+                any(ToolCallingService.ToolCallingOptions.class)))
                 .thenReturn(ToolCallingResult.builder()
                         .finalContent("answer")
                         .success(true)
@@ -58,13 +60,14 @@ class AgentServiceContextTest {
                         .build());
 
         AgentService service = new AgentService(clientFactory, memoryManager, contextManager,
-                tokenStatistics, toolCallingService);
+                tokenStatistics, toolCallingService, new ToolCallingConfig());
         service.processChat("42", "user", "current question", null);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, String>>> historyCaptor = ArgumentCaptor.forClass(List.class);
         verify(toolCallingService).executeWithTools(eq(client), eq("test-model"), anyString(),
-                eq("current question"), historyCaptor.capture());
+                eq("current question"), historyCaptor.capture(),
+                any(ToolCallingService.ToolCallingOptions.class));
         assertThat(historyCaptor.getValue()).containsExactly(
                 Map.of("role", "system", "content", "memory instructions"),
                 Map.of("role", "user", "content", "previous question"));
@@ -92,12 +95,13 @@ class AgentServiceContextTest {
                         .build());
         when(toolCallingService.hasAvailableTools()).thenReturn(true);
         when(toolCallingService.executeWithTools(eq(client), eq("test-model"), anyString(),
-                eq("current question"), anyList()))
+                eq("current question"), anyList(),
+                any(ToolCallingService.ToolCallingOptions.class)))
                 .thenReturn(ToolCallingResult.builder().finalContent("answer").success(true)
                         .toolCallRecords(List.of()).build());
 
         AgentService service = new AgentService(clientFactory, memoryManager, contextManager,
-                tokenStatistics, toolCallingService);
+                tokenStatistics, toolCallingService, new ToolCallingConfig());
         service.processChat("42", "user", "current question", null);
 
         @SuppressWarnings("unchecked")

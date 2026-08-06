@@ -59,4 +59,11 @@ public class LlmParam {
 
     /** 扩展参数 (用于特定模型的差异化参数) */
     private Map<String, Object> extensions;
+
+    /** 稳定缓存键 (OpenAI prompt_cache_key；仅支持的 provider 会透传) */
+    private String cacheKey;
+
+    /** 是否在系统提示末尾标记缓存断点 (OpenAI GPT-5.6+ prompt_cache_breakpoint) */
+    @Builder.Default
+    private Boolean cacheSystemBreakpoint = false;
 }

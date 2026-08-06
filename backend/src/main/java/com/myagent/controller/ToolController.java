@@ -1,5 +1,6 @@
 package com.myagent.controller;
 
+import com.myagent.config.ToolCallingConfig;
 import com.myagent.dao.dto.ApiResponse;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
@@ -23,6 +24,7 @@ import java.util.Map;
 public class ToolController {
 
     private final ToolRegistry toolRegistry;
+    private final ToolCallingConfig toolCallingConfig;
 
     /**
      * 获取所有已注册工具
@@ -90,6 +92,15 @@ public class ToolController {
         ToolExecutor executor = toolRegistry.getExecutor(name);
         if (executor == null) {
             return ApiResponse.error(404, "工具未注册或无可执行实现: " + name);
+        }
+        ToolDefinition definition = toolRegistry.getTool(name);
+        boolean requiresApproval = definition != null && definition.isRequiresApproval()
+                || toolCallingConfig.getRequiresApprovalTools().contains(name);
+        if (requiresApproval
+                && !"disabled".equalsIgnoreCase(toolCallingConfig.getApprovalPolicy())
+                && !toolCallingConfig.getApprovedTools().contains(name)) {
+            return ApiResponse.error(403, "工具需要审批，已被阻止执行: " + name
+                    + "。请将工具加入 myagent.tool-calling.approved-tools 后再试。");
         }
         ToolExecutor.ToolResult result = toolRegistry.executeTool(name, parameters);
         if (result.success()) {

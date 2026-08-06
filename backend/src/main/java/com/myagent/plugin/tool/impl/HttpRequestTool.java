@@ -206,6 +206,7 @@ public class HttpRequestTool implements ToolExecutor {
                 ))
                 .category("api")
                 .requireAuth(true)
+                .requiresApproval(true)
                 .enabled(true)
                 .timeout(30000)
                 .build();

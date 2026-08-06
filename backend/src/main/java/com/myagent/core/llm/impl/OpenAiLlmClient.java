@@ -27,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * OpenAI兼容接口客户端
@@ -43,12 +44,16 @@ public class OpenAiLlmClient extends BaseLlmClient {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final URI completionsUri;
+    /** 仅官方 OpenAI 端点才透传 prompt_cache_key/breakpoint，避免兼容服务报错 */
+    private final boolean promptCacheSupported;
 
     public OpenAiLlmClient(LlmConfig.ProviderConfig config, RestClient.Builder restClientBuilder) {
         this.config = config;
         this.objectMapper = new ObjectMapper();
         String configuredBaseUrl = config != null ? config.getBaseUrl() : "https://api.openai.com";
         String baseUrl = normalizeBaseUrl(configuredBaseUrl);
+        this.promptCacheSupported = baseUrl.contains("api.openai.com")
+                || baseUrl.contains("api.openai.org");
         this.completionsUri = URI.create(baseUrl.endsWith("/chat/completions")
                 ? baseUrl
                 : baseUrl + (baseUrl.endsWith("/v1")
@@ -70,21 +75,27 @@ public class OpenAiLlmClient extends BaseLlmClient {
 
     @Override
     public LlmResponse chatSync(LlmParam param) {
+        Map<String, Object> requestBody = null;
         try {
-            Map<String, Object> requestBody = buildRequestBody(param, false);
+            requestBody = buildRequestBody(param, false);
             String responseBody = restClient.post()
                     .uri(completionsUri)
                     .body(requestBody)
                     .exchange((request, response) -> requireSuccessfulResponse(response));
             return parseResponse(responseBody);
         } catch (Exception e) {
-            log.error("OpenAI sync chat error", e);
+            log.error("OpenAI sync chat error, request={}", toJsonSafe(requestBody), e);
             return LlmResponse.error(e.getMessage());
         }
     }
 
     @Override
     public Flux<String> chatStream(LlmParam param) {
+        return chatStream(param, usage -> { });
+    }
+
+    @Override
+    public Flux<String> chatStream(LlmParam param, Consumer<LlmResponse.TokenUsage> usageSink) {
         return Flux.create(sink -> {
             try {
                 Map<String, Object> requestBody = buildRequestBody(param, true);
@@ -179,6 +190,11 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                                     log.debug("OpenAI stream finish_reason={}", finishReason);
                                                 }
                                             }
+                                            // 流式末块通常携带 usage（OpenAI 需 stream_options.include_usage）
+                                            Map<String, Object> usage = (Map<String, Object>) chunk.get("usage");
+                                            if (usage != null && !usage.isEmpty() && usageSink != null) {
+                                                usageSink.accept(parseStreamUsage(usage));
+                                            }
                                         } catch (Exception e) {
                                             log.debug("Skip unparseable SSE chunk: {}",
                                                     data.length() > 80 ? data.substring(0, 80) + "..." : data);
@@ -263,20 +279,34 @@ public class OpenAiLlmClient extends BaseLlmClient {
         body.put("max_tokens", param.getMaxTokens());
         body.put("stream", stream);
 
+        // OpenAI 兼容服务默认不返回流式 usage，需显式开启后才会在末块带上 token 统计
+        if (stream) {
+            body.put("stream_options", Map.of("include_usage", true));
+        }
+
+        // Prompt Caching：仅官方 OpenAI 端点，且启用缓存时透传稳定前缀键
+        if (promptCacheSupported && param.getCacheKey() != null
+                && !param.getCacheKey().isBlank()) {
+            body.put("prompt_cache_key", param.getCacheKey());
+        }
+
         List<Map<String, Object>> messages = new ArrayList<>();
 
         // System prompt
         if (param.getSystemPrompt() != null && !param.getSystemPrompt().isBlank()) {
-            Map<String, Object> sysMsg = new HashMap<>();
+            Map<String, Object> sysMsg = new LinkedHashMap<>();
             sysMsg.put("role", "system");
-            sysMsg.put("content", param.getSystemPrompt());
+            sysMsg.put("content", renderContentBlock(
+                    param.getSystemPrompt(),
+                    Boolean.TRUE.equals(param.getCacheSystemBreakpoint()),
+                    model));
             messages.add(sysMsg);
         }
 
         // History messages — support both String and Object values (for tool calls)
         if (param.getMessages() != null) {
             for (Map<String, String> msg : param.getMessages()) {
-                Map<String, Object> msgObj = new HashMap<>();
+                Map<String, Object> msgObj = new LinkedHashMap<>();
                 msgObj.put("role", msg.get("role"));
 
                 // Handle tool messages with tool_call_id
@@ -286,7 +316,10 @@ public class OpenAiLlmClient extends BaseLlmClient {
                 }
                 // Handle assistant messages with tool_calls
                 else if ("assistant".equals(msg.get("role")) && msg.containsKey("tool_calls")) {
-                    msgObj.put("content", msg.getOrDefault("content", null));
+                    msgObj.put("content", renderContentBlock(
+                            msg.getOrDefault("content", null),
+                            false,
+                            model));
                     // tool_calls are stored as JSON string, parse it
                     try {
                         Object toolCallsParsed = objectMapper.readValue(msg.get("tool_calls"), List.class);
@@ -295,7 +328,11 @@ public class OpenAiLlmClient extends BaseLlmClient {
                         msgObj.put("content", msg.get("content"));
                     }
                 } else {
-                    msgObj.put("content", msg.get("content"));
+                    msgObj.put("content", renderContentBlock(
+                            msg.get("content"),
+                            "system".equals(msg.get("role"))
+                                    && "true".equals(msg.get("cache_breakpoint")),
+                            model));
                 }
                 messages.add(msgObj);
             }
@@ -316,6 +353,55 @@ public class OpenAiLlmClient extends BaseLlmClient {
         }
 
         return body;
+    }
+
+    /** 解析流式末块的 usage（OpenAI 兼容格式） */
+    private LlmResponse.TokenUsage parseStreamUsage(Map<String, Object> usage) {
+        Map<String, Object> promptDetails = (Map<String, Object>) usage.get("prompt_tokens_details");
+        long cachedTokens = promptDetails != null
+                && promptDetails.get("cached_tokens") != null
+                ? ((Number) promptDetails.get("cached_tokens")).longValue()
+                : 0;
+        long cacheWriteTokens = promptDetails != null
+                && promptDetails.get("cache_write_tokens") != null
+                ? ((Number) promptDetails.get("cache_write_tokens")).longValue()
+                : 0;
+        return LlmResponse.TokenUsage.builder()
+                .promptTokens(usage.get("prompt_tokens") != null
+                        ? ((Number) usage.get("prompt_tokens")).longValue() : 0)
+                .completionTokens(usage.get("completion_tokens") != null
+                        ? ((Number) usage.get("completion_tokens")).longValue() : 0)
+                .totalTokens(usage.get("total_tokens") != null
+                        ? ((Number) usage.get("total_tokens")).longValue() : 0)
+                .cachedTokens(cachedTokens)
+                .cacheWriteTokens(cacheWriteTokens)
+                .build();
+    }
+
+    /**
+     * 渲染消息 content：GPT-5.6+ 支持在稳定块末尾放显式缓存断点；
+     * 其他模型保持纯字符串，避免兼容服务报错。
+     */
+    private Object renderContentBlock(String content, boolean breakpoint, String model) {
+        if (content == null) {
+            return null;
+        }
+        if (promptCacheSupported && breakpoint && supportsCacheBreakpoints(model)) {
+            Map<String, Object> textBlock = new LinkedHashMap<>();
+            textBlock.put("type", "text");
+            textBlock.put("text", content);
+            textBlock.put("prompt_cache_breakpoint", Map.of("mode", "explicit"));
+            return List.of(textBlock);
+        }
+        return content;
+    }
+
+    private boolean supportsCacheBreakpoints(String model) {
+        if (model == null) {
+            return false;
+        }
+        String normalized = model.toLowerCase(Locale.ROOT);
+        return normalized.startsWith("gpt-5.6");
     }
 
     private static String normalizeBaseUrl(String configuredBaseUrl) {
@@ -361,6 +447,17 @@ public class OpenAiLlmClient extends BaseLlmClient {
                 + (detail.isEmpty() ? "" : ": " + detail);
     }
 
+    private String toJsonSafe(Map<String, Object> body) {
+        if (body == null) {
+            return "null";
+        }
+        try {
+            return objectMapper.writeValueAsString(body);
+        } catch (JsonProcessingException e) {
+            return String.valueOf(body);
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private LlmResponse parseResponse(String responseBody) {
         try {
@@ -391,11 +488,29 @@ public class OpenAiLlmClient extends BaseLlmClient {
                 }
 
                 Map<String, Object> usage = (Map<String, Object>) response.get("usage");
+                Map<String, Object> promptDetails = usage != null
+                        ? (Map<String, Object>) usage.get("prompt_tokens_details")
+                        : null;
+                long cachedTokens = promptDetails != null
+                        && promptDetails.get("cached_tokens") != null
+                        ? ((Number) promptDetails.get("cached_tokens")).longValue()
+                        : 0;
+                long cacheWriteTokens = promptDetails != null
+                        && promptDetails.get("cache_write_tokens") != null
+                        ? ((Number) promptDetails.get("cache_write_tokens")).longValue()
+                        : 0;
                 LlmResponse.TokenUsage tokenUsage = LlmResponse.TokenUsage.builder()
                         .promptTokens(usage != null ? ((Number) usage.get("prompt_tokens")).longValue() : 0)
                         .completionTokens(usage != null ? ((Number) usage.get("completion_tokens")).longValue() : 0)
                         .totalTokens(usage != null ? ((Number) usage.get("total_tokens")).longValue() : 0)
+                        .cachedTokens(cachedTokens)
+                        .cacheWriteTokens(cacheWriteTokens)
                         .build();
+
+                if (cachedTokens > 0 || cacheWriteTokens > 0) {
+                    log.info("OpenAI cache: model={}, cached={}, cacheWrite={}",
+                            bodyModel(response), cachedTokens, cacheWriteTokens);
+                }
 
                 return LlmResponse.builder()
                         .content(content)
@@ -412,5 +527,10 @@ public class OpenAiLlmClient extends BaseLlmClient {
             log.error("Failed to parse OpenAI response", e);
             return LlmResponse.error("Failed to parse response: " + e.getMessage());
         }
+    }
+
+    private String bodyModel(Map<String, Object> response) {
+        Object model = response.get("model");
+        return model != null ? String.valueOf(model) : getModelName();
     }
 }

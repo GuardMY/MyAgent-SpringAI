@@ -58,6 +58,31 @@ CREATE TABLE IF NOT EXISTS chat_message (
     INDEX idx_create_time (create_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='消息表';
 
+-- 工具调用记录表 (从 chat_message.metadata_json 中拆出，支持按工具/状态/会话查询)
+CREATE TABLE IF NOT EXISTS tool_call_record (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    session_id BIGINT NOT NULL COMMENT '会话ID',
+    message_id BIGINT DEFAULT NULL COMMENT '关联的assistant消息ID',
+    round INT NOT NULL DEFAULT 1 COMMENT '工具调用轮次',
+    tool_name VARCHAR(128) NOT NULL COMMENT '工具名称',
+    arguments_json MEDIUMTEXT NOT NULL COMMENT '调用参数JSON',
+    output_text MEDIUMTEXT DEFAULT NULL COMMENT '工具输出（含错误信息）',
+    success TINYINT NOT NULL DEFAULT 1 COMMENT '是否成功',
+    duration_ms BIGINT NOT NULL DEFAULT 0 COMMENT '执行耗时(毫秒)',
+    evidence_found TINYINT DEFAULT NULL COMMENT '检索证据是否充分',
+    result_count INT DEFAULT NULL COMMENT '检索结果数',
+    relevant_count INT DEFAULT NULL COMMENT '相关结果数',
+    create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    INDEX idx_session_id (session_id),
+    INDEX idx_message_id (message_id),
+    INDEX idx_tool_name (tool_name),
+    INDEX idx_success (success),
+    INDEX idx_create_time (create_time),
+    CONSTRAINT fk_tool_call_record_session FOREIGN KEY (session_id) REFERENCES chat_session(id) ON DELETE CASCADE,
+    CONSTRAINT fk_tool_call_record_message FOREIGN KEY (message_id) REFERENCES chat_message(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='工具调用记录表';
+
 -- 长期记忆表
 CREATE TABLE IF NOT EXISTS long_term_memory (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,

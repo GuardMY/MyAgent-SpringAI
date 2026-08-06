@@ -49,23 +49,13 @@ watch(
   }
 )
 
-/** 历史消息中的工具调用摘要（持久化展示） */
-function messageToolSummary(msg: any): string {
-  const calls = msg?.toolCalls as Array<{
-    toolName: string
-    success: boolean
-    durationMs: number
-    resultCount?: number
-  }> | undefined
-  if (!calls?.length) return ''
-  return calls.map(c => {
-    const details = [
-      c.resultCount !== undefined ? `${c.resultCount} 条结果` : undefined,
-      c.durationMs !== undefined ? `${c.durationMs}ms` : undefined,
-    ].filter((detail): detail is string => detail !== undefined)
-    return `${c.success ? '✅' : '❌'} ${c.toolName}${details.length ? `（${details.join('，')}）` : ''}`
-  }).join('  ')
-}
+// 工具调用过程中新增日志时，保持定位到最新记录
+watch(
+  () => toolLogs.value.length,
+  () => {
+    if (chatStore.isStreaming) scrollToBottom()
+  }
+)
 
 </script>
 
@@ -105,15 +95,8 @@ function messageToolSummary(msg: any): string {
         v-if="msg.role === 'assistant' && (msg as any).taskPlan"
         :task-plan="(msg as any).taskPlan"
       />
-      <!-- 历史消息的工具调用摘要 -->
-      <div
-        v-if="msg.role === 'assistant' && messageToolSummary(msg)"
-        class="intent-bar tool-summary"
-      >
-        <span class="tool-summary-icon">🔧</span>
-        <span class="tool-summary-text">{{ messageToolSummary(msg) }}</span>
-      </div>
       <MessageBubble
+        :id="`message-${msg.id}`"
         :role="msg.role"
         :content="msg.content"
         :intent-type="(msg as any).intentType"
@@ -123,6 +106,7 @@ function messageToolSummary(msg: any): string {
         :reasoning="(msg as any).reasoning"
         :is-streaming="!!(msg as any).isStreaming"
         :tool-logs="(msg as any).isStreaming ? toolLogs : []"
+        :tool-calls="(msg as any).toolCalls"
         :tool-status="(msg as any).isStreaming ? toolStatus : ''"
         :is-error="!!chatStore.getMessageError(msg.id)"
         :error-text="chatStore.getMessageError(msg.id)?.errorText"
@@ -206,40 +190,5 @@ function messageToolSummary(msg: any): string {
 .feature-card :deep(.el-icon) {
   color: var(--primary-color);
 }
-
-/* ---- Intent bar ---- */
-.intent-bar {
-  max-width: 80%;
-  margin: 0 auto 4px;
-  padding: 0 20px;
-}
-
-
-
-
-
-/* 历史消息工具摘要 */
-.tool-summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  background: #f8f9fc;
-  border: 1px solid #e3e6ee;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.tool-summary-icon {
-  flex-shrink: 0;
-}
-
-.tool-summary-text {
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 
 </style>

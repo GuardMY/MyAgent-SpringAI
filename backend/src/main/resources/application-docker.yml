@@ -16,15 +16,12 @@ spring:
       password: ${REDIS_PASSWORD:}
       database: ${REDIS_DATABASE:0}
 
-  # New Docker volumes are initialized by MySQL; this migration also covers
-  # existing named volumes after an application upgrade.
+  # New Docker volumes are initialized by MySQL. Running the idempotent
+  # schema again covers existing named volumes after an application upgrade.
   sql:
     init:
-      # Existing named volumes have already run the initial schema. Run only
-      # the idempotent auth migration so adding login does not require deleting
-      # customer data or recreating the MySQL volume.
       mode: always
-      schema-locations: classpath:db/auth-schema.sql
+      schema-locations: classpath:db/schema.sql,classpath:db/auth-schema.sql
       continue-on-error: false
 
   ai:

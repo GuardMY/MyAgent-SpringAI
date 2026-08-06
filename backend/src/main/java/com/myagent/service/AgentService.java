@@ -1,5 +1,8 @@
 package com.myagent.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.myagent.config.ToolCallingConfig;
 import com.myagent.core.context.ContextManager;
 
 import com.myagent.core.llm.BaseLlmClient;
@@ -19,6 +22,8 @@ import reactor.core.scheduler.Schedulers;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -37,12 +42,16 @@ import java.util.stream.Collectors;
 public class AgentService {
 
     private static final String THINKING_PREFIX = "[思考] ";
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    /** 持久化到消息元数据的工具结果最大长度 */
+    private static final int TOOL_RESULT_MAX_CHARS = 2000;
 
     private final LlmClientFactory llmClientFactory;
     private final MemoryManager memoryManager;
     private final ContextManager contextManager;
     private final TokenStatisticsService tokenStatistics;
     private final ToolCallingService toolCallingService;
+    private final ToolCallingConfig toolCallingConfig;
 
     private static final String DEFAULT_SYSTEM_PROMPT = """
             你是一个智能助手，可以回答问题、提供建议、帮助用户完成任务。
@@ -64,6 +73,9 @@ public class AgentService {
     public ChatResponse processChat(String sessionId, String userId,
                                      String message, String model) {
         Instant startTime = Instant.now();
+        long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
+                ? startTime.toEpochMilli() + toolCallingConfig.getRequestTimeoutMs()
+                : Long.MAX_VALUE;
 
         // 1. 加载记忆
         List<ContextManager.ContextMessage> history = loadHistory(sessionId, message);
@@ -79,6 +91,8 @@ public class AgentService {
         boolean useTools = toolCallingService.hasAvailableTools();
         String content;
         long totalTokens = 0;
+        long cachedTokens = 0;
+        long cacheWriteTokens = 0;
         List<ChatResponse.ToolCallInfo> toolCallInfos = new ArrayList<>();
 
         if (useTools && toolCallingService.hasAvailableTools()) {
@@ -91,20 +105,25 @@ public class AgentService {
 
             // 执行工具调用编排
             ToolCallingResult toolResult = toolCallingService.executeWithTools(
-                    client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, chatHistory);
+                    client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, chatHistory,
+                    new ToolCallingService.ToolCallingOptions(
+                            contextResult.getCacheKey(), Set.of()));
 
             content = toolResult.getFinalContent();
             totalTokens = toolResult.getTotalTokens();
+            cachedTokens = toolResult.getCachedTokens();
+            cacheWriteTokens = toolResult.getCacheWriteTokens();
 
             // 记录工具调用详情
             if (toolResult.getToolCallRecords() != null) {
                 for (ToolCallingService.ToolCallRecord record : toolResult.getToolCallRecords()) {
                     toolCallInfos.add(ChatResponse.ToolCallInfo.builder()
+                            .round(record.getRound())
                             .toolName(record.getToolName())
-                            .arguments(record.getArguments() != null
-                                    ? record.getArguments().toString() : "{}")
+                            .arguments(toolArgumentsJson(record.getArguments()))
                             .success(record.isSuccess())
                             .durationMs(record.getDurationMs())
+                            .result(truncate(record.getResult(), TOOL_RESULT_MAX_CHARS))
                             .evidenceFound(metadataBoolean(record.getMetadata(), "evidenceFound"))
                             .resultCount(metadataInteger(record.getMetadata(), "resultCount"))
                             .relevantCount(metadataInteger(record.getMetadata(), "relevantCount"))
@@ -129,9 +148,11 @@ public class AgentService {
                     .messages(messages)
                     .temperature(0.7)
                     .maxTokens(4096)
+                    .cacheKey(contextResult.getCacheKey())
+                    .cacheSystemBreakpoint(true)
                     .build();
 
-            LlmResponse llmResponse = callLlmWithRetry(client, param, 0);
+            LlmResponse llmResponse = callLlmWithRetry(client, param, 0, deadline);
             if (!llmResponse.isSuccess()) {
                 log.warn("AgentService: model call failed: {}", llmResponse.getErrorMessage());
             }
@@ -140,6 +161,8 @@ public class AgentService {
 
             if (llmResponse.getTokenUsage() != null) {
                 totalTokens = llmResponse.getTokenUsage().getTotalTokens();
+                cachedTokens = llmResponse.getTokenUsage().getCachedTokens();
+                cacheWriteTokens = llmResponse.getTokenUsage().getCacheWriteTokens();
             }
         }
 
@@ -153,13 +176,15 @@ public class AgentService {
         long duration = Duration.between(startTime, Instant.now()).toMillis();
         String provider = client.getProviderName();
         String modelName = client.getModelName();
-        tokenStatistics.record(provider, modelName, totalTokens, content != null, duration);
+        tokenStatistics.record(provider, modelName, totalTokens, content != null, duration, cachedTokens);
 
         log.info("Chat processed: session={}, toolsUsed={}, tokens={}, duration={}ms",
                 sessionId, toolCallInfos.size(), totalTokens, duration);
 
         ChatResponse.TokenUsageInfo tokenInfo = ChatResponse.TokenUsageInfo.builder()
                 .totalTokens(totalTokens)
+                .cachedTokens(cachedTokens)
+                .cacheWriteTokens(cacheWriteTokens)
                 .build();
 
         return ChatResponse.builder()
@@ -194,6 +219,18 @@ public class AgentService {
         log.info("Stream mode: useTools={}, model={}", useTools, effectiveModel);
 
         Flux<String> contentFlux;
+        AtomicLong promptTokens = new AtomicLong();
+        AtomicLong completionTokens = new AtomicLong();
+        AtomicLong totalTokens = new AtomicLong();
+        AtomicLong cachedTokens = new AtomicLong();
+        AtomicLong cacheWriteTokens = new AtomicLong();
+        Consumer<LlmResponse.TokenUsage> usageSink = usage -> {
+            promptTokens.addAndGet(usage.getPromptTokens());
+            completionTokens.addAndGet(usage.getCompletionTokens());
+            totalTokens.addAndGet(usage.getTotalTokens());
+            cachedTokens.addAndGet(usage.getCachedTokens());
+            cacheWriteTokens.addAndGet(usage.getCacheWriteTokens());
+        };
 
         if (!useTools) {
             // ─── 真流式模式：直接调用 LLM 流式 API ──────────────────
@@ -208,6 +245,8 @@ public class AgentService {
                     .messages(messages)
                     .temperature(0.7)
                     .maxTokens(4096)
+                    .cacheKey(contextResult.getCacheKey())
+                    .cacheSystemBreakpoint(true)
                     .build();
 
             // 累积完整响应，流式结束后写入记忆
@@ -215,7 +254,7 @@ public class AgentService {
             // The provider clients use blocking RestClient + BufferedReader
             // internally.  Keep that work off the servlet/reactive request
             // thread so each emitted token can be flushed as it arrives.
-            contentFlux = client.chatStream(param)
+            contentFlux = client.chatStream(param, usageSink)
                     .subscribeOn(Schedulers.boundedElastic())
                     // The OpenAI-compatible client prefixes reasoning chunks
                     // for transport. Keep those out of memory/context history.
@@ -244,7 +283,10 @@ public class AgentService {
             // 累积完整响应（仅正文），流式结束后写入记忆
             StringBuilder streamContent = new StringBuilder();
             contentFlux = toolCallingService.executeWithToolsStream(
-                            client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, messages)
+                            client, effectiveModel, DEFAULT_SYSTEM_PROMPT, message, messages,
+                            new ToolCallingService.ToolCallingOptions(
+                                    contextResult.getCacheKey(), Set.of()),
+                            usageSink)
                     .subscribeOn(Schedulers.boundedElastic())
                     .doOnNext(chunk -> {
                         if (isPersistableContent(chunk)) {
@@ -260,7 +302,14 @@ public class AgentService {
                     });
         }
 
-        return new StreamContext(contentFlux, effectiveModel);
+        if (toolCallingConfig.getRequestTimeoutMs() > 0) {
+            contentFlux = contentFlux.timeout(
+                    Duration.ofMillis(toolCallingConfig.getRequestTimeoutMs()),
+                    Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。"));
+        }
+
+        return new StreamContext(contentFlux, effectiveModel, promptTokens, completionTokens,
+                totalTokens, cachedTokens, cacheWriteTokens);
     }
 
     /**
@@ -277,6 +326,9 @@ public class AgentService {
                     Map<String, String> mapped = new LinkedHashMap<>();
                     mapped.put("role", message.getRole());
                     mapped.put("content", message.getContent() == null ? "" : message.getContent());
+                    if (message.isCacheBreakpoint()) {
+                        mapped.put("cache_breakpoint", "true");
+                    }
                     return mapped;
                 })
                 .collect(Collectors.toList());
@@ -294,6 +346,24 @@ public class AgentService {
             return null;
         }
         return value.intValue();
+    }
+
+    private String toolArgumentsJson(Map<String, Object> arguments) {
+        if (arguments == null || arguments.isEmpty()) {
+            return "{}";
+        }
+        try {
+            return OBJECT_MAPPER.writeValueAsString(arguments);
+        } catch (JsonProcessingException e) {
+            return arguments.toString();
+        }
+    }
+
+    private String truncate(String text, int maxChars) {
+        if (text == null) {
+            return null;
+        }
+        return text.length() <= maxChars ? text : text.substring(0, maxChars) + "...";
     }
 
     /**
@@ -342,9 +412,14 @@ public class AgentService {
     /**
      * LLM调用带重试机制
      */
-    private LlmResponse callLlmWithRetry(BaseLlmClient client, LlmParam param, int attempt) {
+    private LlmResponse callLlmWithRetry(BaseLlmClient client, LlmParam param, int attempt,
+                                         long deadline) {
         int maxRetries = 3;
         long baseDelayMs = 1000;
+
+        if (deadline != Long.MAX_VALUE && System.currentTimeMillis() > deadline) {
+            return LlmResponse.error("请求处理超时(已停止重试)");
+        }
 
         try {
             LlmResponse response = client.chatSync(param);
@@ -353,26 +428,34 @@ public class AgentService {
             }
             if (attempt < maxRetries && isRetryable(response)) {
                 long delay = baseDelayMs * (long) Math.pow(2, attempt);
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    return LlmResponse.error("请求处理超时(已停止重试)");
+                }
                 log.warn("LLM call failed, retrying in {}ms (attempt {}/{})", delay, attempt + 1, maxRetries);
                 try {
-                    Thread.sleep(delay);
+                    Thread.sleep(Math.min(delay, Math.max(0, remaining)));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
-                return callLlmWithRetry(client, param, attempt + 1);
+                return callLlmWithRetry(client, param, attempt + 1, deadline);
             }
             return response;
         } catch (Exception e) {
             if (attempt < maxRetries) {
                 long delay = baseDelayMs * (long) Math.pow(2, attempt);
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) {
+                    return LlmResponse.error("请求处理超时(已停止重试)");
+                }
                 log.warn("LLM call exception, retrying in {}ms (attempt {}/{}): {}",
                         delay, attempt + 1, maxRetries, e.getMessage());
                 try {
-                    Thread.sleep(delay);
+                    Thread.sleep(Math.min(delay, Math.max(0, remaining)));
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                 }
-                return callLlmWithRetry(client, param, attempt + 1);
+                return callLlmWithRetry(client, param, attempt + 1, deadline);
             }
             log.error("LLM call failed after {} retries", maxRetries, e);
             return LlmResponse.error("LLM调用失败(已重试" + maxRetries + "次): " + e.getMessage());

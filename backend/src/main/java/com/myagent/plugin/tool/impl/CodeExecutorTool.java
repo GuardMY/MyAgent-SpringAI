@@ -237,6 +237,7 @@ public class CodeExecutorTool implements ToolExecutor {
                 ))
                 .category("function")
                 .requireAuth(false)
+                .requiresApproval(true)
                 .enabled(true)
                 .timeout(config.getExecutionTimeout() + 5000)
                 .build();

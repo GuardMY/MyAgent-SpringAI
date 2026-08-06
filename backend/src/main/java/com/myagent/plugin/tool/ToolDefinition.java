@@ -34,6 +34,10 @@ public class ToolDefinition {
     @Builder.Default
     private boolean requireAuth = false;
 
+    /** 是否需要在执行前获得审批（由 myagent.tool-calling.approved-tools 放行） */
+    @Builder.Default
+    private boolean requiresApproval = false;
+
     /** 是否启用 */
     @Builder.Default
     private boolean enabled = true;

@@ -126,6 +126,52 @@ myagent:
       - preserve-high-weight-memory
       - remove-low-weight-history
       - remove-duplicates
+    # 大工具结果 > 4000 字符时暂存，上下文只保留预览 + result_id
+    tool-result-max-chars: 4000
+    tool-result-preview-chars: 1500
+    # 工具调用对话超过 32000 tokens 时清理最旧工具结果（保留最近 2 条）
+    conversation-token-budget: 32000
+    keep-last-tool-results: 2
+    # 生成并透传 prompt_cache_key（仅官方 OpenAI 端点会真正发送）
+    prompt-cache-enabled: true
+
+  # 子 Agent（独立上下文任务委派）
+  subagent:
+    enabled: true
+    # 最大嵌套层数（主 Agent 为第 0 层），环境变量 MYAGENT_SUBAGENT_MAX_DEPTH 可覆盖
+    max-depth: 2
+    max-report-chars: 3000
+    max-context-chars: 12000
+    max-duration-ms: 120000
+
+  # ─── Agent 工具调用循环/预算/审批 ───────────────────────────────
+  tool-calling:
+    # 工具调用最大轮次
+    max-tool-rounds: 500
+    # 单个用户请求最多实际执行的工具数
+    max-tool-executions: 300
+    # 相同工具调用序列连续出现多少次后强制终止
+    max-duplicate-rounds: 20
+    # 连续工具失败上限
+    max-consecutive-tool-failures: 5
+    # 每轮 LLM 输出 Token 上限
+    per-round-max-tokens: 4096
+    # 整个请求累计 LLM Token 预算；0 表示不限制
+    max-total-tokens: 0
+    # 请求级 wall-clock 超时(ms)，与前端 SSE 超时对齐；0 表示不限制
+    request-timeout-ms: 120000
+    # disabled（不拦截）| block-unapproved（未批准即拦截）
+    approval-policy: block-unapproved
+    # 需要审批的工具（默认覆盖有副作用/高成本工具；与 ToolDefinition.requiresApproval 取并集）
+    requires-approval-tools:
+      - send_email
+      - im_message
+      - http_request
+      - code_executor
+      - image_gen
+      - mcp_client
+    # 已批准执行的工具白名单；空列表表示上述工具默认全部拦截
+    approved-tools: []
 
   # ─── RAG (Retrieval-Augmented Generation) ────────────────────────
   rag:

@@ -1,10 +1,13 @@
 package com.myagent.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.myagent.dao.dto.ChatResponse;
 import com.myagent.dao.entity.ChatMessage;
 import com.myagent.dao.entity.ChatSession;
+import com.myagent.dao.entity.ToolCallRecordEntity;
 import com.myagent.dao.mapper.ChatMessageMapper;
 import com.myagent.dao.mapper.ChatSessionMapper;
+import com.myagent.dao.mapper.ToolCallRecordMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -12,6 +15,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * 对话管理服务
@@ -23,6 +28,7 @@ public class ChatService {
 
     private final ChatSessionMapper sessionMapper;
     private final ChatMessageMapper messageMapper;
+    private final ToolCallRecordMapper toolCallRecordMapper;
 
     /**
      * 创建新会话
@@ -93,6 +99,32 @@ public class ChatService {
     }
 
     /**
+     * 保存工具调用记录到独立表；messageId 可为空（流式无正文时仍保留记录）。
+     */
+    @Transactional
+    public void saveToolCallRecords(Long sessionId, Long messageId,
+                                    List<ChatResponse.ToolCallInfo> toolCalls) {
+        if (toolCalls == null || toolCalls.isEmpty()) {
+            return;
+        }
+        for (ChatResponse.ToolCallInfo call : toolCalls) {
+            ToolCallRecordEntity record = new ToolCallRecordEntity();
+            record.setSessionId(sessionId);
+            record.setMessageId(messageId);
+            record.setRound(call.getRound() != null ? call.getRound() : 1);
+            record.setToolName(call.getToolName());
+            record.setArguments(call.getArguments() != null ? call.getArguments() : "{}");
+            record.setResult(call.getResult());
+            record.setSuccess(call.isSuccess());
+            record.setDurationMs(call.getDurationMs());
+            record.setEvidenceFound(call.getEvidenceFound());
+            record.setResultCount(call.getResultCount());
+            record.setRelevantCount(call.getRelevantCount());
+            toolCallRecordMapper.insert(record);
+        }
+    }
+
+    /**
      * 获取会话消息列表
      */
     public List<ChatMessage> getSessionMessages(Long sessionId, int limit) {
@@ -102,6 +134,21 @@ public class ChatService {
         // truncation.  Present the selected window in conversation order to API
         // consumers (and use id as a deterministic tie-breaker in SQL).
         Collections.reverse(messages);
+
+        List<Long> assistantMessageIds = messages.stream()
+                .filter(message -> "assistant".equals(message.getRole()) && message.getId() != null)
+                .map(ChatMessage::getId)
+                .toList();
+        if (!assistantMessageIds.isEmpty()) {
+            List<ToolCallRecordEntity> records = toolCallRecordMapper.selectList(
+                    new LambdaQueryWrapper<ToolCallRecordEntity>()
+                            .in(ToolCallRecordEntity::getMessageId, assistantMessageIds)
+                            .orderByAsc(ToolCallRecordEntity::getId));
+            Map<Long, List<ToolCallRecordEntity>> byMessage = records.stream()
+                    .collect(Collectors.groupingBy(ToolCallRecordEntity::getMessageId));
+            messages.forEach(message -> message.setToolCalls(
+                    byMessage.getOrDefault(message.getId(), List.of())));
+        }
         return messages;
     }
 

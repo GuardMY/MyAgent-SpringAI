@@ -16,8 +16,10 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Ollama本地模型客户端
@@ -59,6 +61,11 @@ public class OllamaLlmClient extends BaseLlmClient {
 
     @Override
     public Flux<String> chatStream(LlmParam param) {
+        return chatStream(param, usage -> { });
+    }
+
+    @Override
+    public Flux<String> chatStream(LlmParam param, Consumer<LlmResponse.TokenUsage> usageSink) {
         return Flux.create(sink -> {
             try {
                 Map<String, Object> requestBody = buildRequestBody(param, true);
@@ -90,6 +97,9 @@ public class OllamaLlmClient extends BaseLlmClient {
                                         // done=true 表示流式结束
                                         Boolean done = (Boolean) chunk.get("done");
                                         if (Boolean.TRUE.equals(done)) {
+                                            if (usageSink != null) {
+                                                usageSink.accept(parseStreamUsage(chunk));
+                                            }
                                             log.debug("Ollama stream finished (done=true)");
                                             break;
                                         }
@@ -160,11 +170,34 @@ public class OllamaLlmClient extends BaseLlmClient {
         }
 
         if (param.getMessages() != null) {
-            messages.addAll((List<Map<String, String>>) (List<?>) param.getMessages());
+            for (Map<String, String> msg : param.getMessages()) {
+                messages.add(sanitizeMessage(msg));
+            }
         }
 
         body.put("messages", messages);
         return body;
+    }
+
+    /** 只保留协议字段，避免 cache_breakpoint/result_id 等内部标记泄漏到请求体 */
+    private Map<String, String> sanitizeMessage(Map<String, String> msg) {
+        Map<String, String> clean = new LinkedHashMap<>();
+        if (msg.get("role") != null) {
+            clean.put("role", msg.get("role"));
+        }
+        if (msg.containsKey("tool_call_id")) {
+            clean.put("tool_call_id", msg.get("tool_call_id"));
+        }
+        if (msg.containsKey("name")) {
+            clean.put("name", msg.get("name"));
+        }
+        if (msg.containsKey("content")) {
+            clean.put("content", msg.get("content"));
+        }
+        if (msg.containsKey("tool_calls")) {
+            clean.put("tool_calls", msg.get("tool_calls"));
+        }
+        return clean;
     }
 
     @SuppressWarnings("unchecked")
@@ -195,5 +228,18 @@ public class OllamaLlmClient extends BaseLlmClient {
             log.error("Failed to parse Ollama response", e);
             return LlmResponse.error("Failed to parse response: " + e.getMessage());
         }
+    }
+
+    /** 解析 Ollama 流式结束块的 token 统计 */
+    private LlmResponse.TokenUsage parseStreamUsage(Map<String, Object> chunk) {
+        long promptTokens = chunk.get("prompt_eval_count") != null
+                ? ((Number) chunk.get("prompt_eval_count")).longValue() : 0;
+        long completionTokens = chunk.get("eval_count") != null
+                ? ((Number) chunk.get("eval_count")).longValue() : 0;
+        return LlmResponse.TokenUsage.builder()
+                .promptTokens(promptTokens)
+                .completionTokens(completionTokens)
+                .totalTokens(promptTokens + completionTokens)
+                .build();
     }
 }

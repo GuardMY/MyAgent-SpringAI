@@ -3,6 +3,9 @@ package com.myagent.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.myagent.common.util.TokenUtil;
+import com.myagent.config.ContextConfig;
+import com.myagent.config.ToolCallingConfig;
 import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
@@ -11,6 +14,7 @@ import com.myagent.core.llm.impl.OpenAiLlmClient;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import com.myagent.plugin.tool.ToolRegistry;
+import com.myagent.plugin.tool.ToolResultStore;
 import lombok.Builder;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -18,8 +22,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -44,21 +53,9 @@ public class ToolCallingService {
 
     private final ToolRegistry toolRegistry;
     private final ObjectMapper objectMapper;
-
-    /** 工具调用最大轮次 (防止无限循环) */
-    private static final int MAX_TOOL_ROUNDS = 5;
-
-    /** 单个用户请求最多实际执行的工具数；轮次上限无法约束同一轮的并行调用。 */
-    private static final int MAX_TOOL_EXECUTIONS = 3;
-
-    /** 相同工具调用序列连续出现达到该次数时强制终止（防止模型反复搜索同一查询） */
-    private static final int MAX_DUPLICATE_ROUNDS = 2;
-
-    /** 连续工具失败上限：超过后跳过工具直接回答（避免外部服务不可用时反复重试） */
-    private static final int MAX_CONSECUTIVE_TOOL_FAILURES = 3;
-
-    /** 每轮 LLM 调用的最大 Token */
-    private static final int PER_ROUND_MAX_TOKENS = 4096;
+    private final ContextConfig contextConfig;
+    private final ToolCallingConfig toolCallingConfig;
+    private final ToolResultStore toolResultStore;
 
     /** 流式事件前缀：内部传输标记，ChatController 识别后转为对应 SSE 事件类型 */
     public static final String EVENT_PREFIX = "[EVENT]";
@@ -74,6 +71,15 @@ public class ToolCallingService {
             3. 只有工具结果直接支持时，才能断言具体的时间、比分、冠军或“尚未发生”。没有可核实证据时，应明确说明本次检索未能验证该事实，不得编造或补全。
             4. 不要复述工具调用过程、内部标记或本段指令。
             """;
+
+    /**
+     * 工具编排选项：缓存键 + 排除工具（子 Agent 用排除 run_subagent 防递归）
+     */
+    public record ToolCallingOptions(String cacheKey, java.util.Set<String> excludedTools) {
+        public static ToolCallingOptions none() {
+            return new ToolCallingOptions(null, java.util.Set.of());
+        }
+    }
 
     /**
      * 工具调用编排结果
@@ -93,6 +99,10 @@ public class ToolCallingService {
         private boolean success;
         /** 错误信息 */
         private String errorMessage;
+        /** 缓存命中的输入 token（provider 支持时累加） */
+        private long cachedTokens;
+        /** 写入缓存的输入 token（provider 支持时累加） */
+        private long cacheWriteTokens;
     }
 
     @Data
@@ -131,19 +141,34 @@ public class ToolCallingService {
             String systemPrompt,
             String userMessage,
             List<Map<String, String>> history) {
+        return executeWithTools(client, model, systemPrompt, userMessage, history,
+                ToolCallingOptions.none());
+    }
+
+    /** Execute tool calls with cache key and tool exclusion options. */
+    public ToolCallingResult executeWithTools(
+            BaseLlmClient client,
+            String model,
+            String systemPrompt,
+            String userMessage,
+            List<Map<String, String>> history,
+            ToolCallingOptions options) {
+
+        ToolCallingOptions opts = options == null ? ToolCallingOptions.none() : options;
 
         long start = System.currentTimeMillis();
+        long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
+                ? start + toolCallingConfig.getRequestTimeoutMs() : Long.MAX_VALUE;
         List<ToolCallRecord> records = new ArrayList<>();
+        Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
         long totalTokens = 0;
+        long cachedTokens = 0;
+        long cacheWriteTokens = 0;
+        boolean budgetExceeded = false;
+        boolean timedOut = false;
 
-        // 获取所有已启用的工具定义
-        List<ToolDefinition> enabledTools = toolRegistry.getAllTools();
-
-        // 构建工具列表 (OpenAI function calling 格式)
-        List<Map<String, Object>> toolDefinitions = enabledTools.stream()
-                .filter(t -> toolRegistry.getExecutor(t.getName()) != null) // 只包含有执行器的
-                .map(this::toOpenAiToolFormat)
-                .collect(Collectors.toList());
+        // 构建工具列表 (OpenAI function calling 格式)，排除递归/敏感工具
+        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions(opts.excludedTools());
 
         if (toolDefinitions.isEmpty()) {
             return ToolCallingResult.builder()
@@ -168,7 +193,16 @@ public class ToolCallingService {
         // ─── 工具调用循环 (对标 OpenAI/Claude 的实现) ──────────────
         int duplicateCount = 0;
         int executedTools = 0;
-        for (int round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        for (int round = 0; round < toolCallingConfig.getMaxToolRounds(); round++) {
+            if (isDeadlineExceeded(deadline)) {
+                timedOut = true;
+                break;
+            }
+            if (isTokenBudgetExceeded(totalTokens)) {
+                budgetExceeded = true;
+                break;
+            }
+            curateConversation(conversation);
             LlmParam param = LlmParam.builder()
                     .model(model != null && !model.isBlank() ? model : client.getModelName())
                     .systemPrompt(systemPrompt)
@@ -176,7 +210,9 @@ public class ToolCallingService {
                     .tools(toolDefinitions)
                     .toolChoice("auto")
                     .temperature(0.7)
-                    .maxTokens(PER_ROUND_MAX_TOKENS)
+                    .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                    .cacheKey(opts.cacheKey())
+                    .cacheSystemBreakpoint(true)
                     .build();
 
             LlmResponse response = client.chatSync(param);
@@ -196,6 +232,14 @@ public class ToolCallingService {
             // 统计 Token
             if (response.getTokenUsage() != null) {
                 totalTokens += response.getTokenUsage().getTotalTokens();
+                cachedTokens += response.getTokenUsage().getCachedTokens();
+                cacheWriteTokens += response.getTokenUsage().getCacheWriteTokens();
+            }
+            if (isTokenBudgetExceeded(totalTokens)) {
+                budgetExceeded = true;
+                log.warn("ToolCallingService: total token budget {} exceeded after round {}, stopping",
+                        toolCallingConfig.getMaxTotalTokens(), round + 1);
+                break;
             }
 
             // ── 如果 LLM 返回了 tool_calls ───────────────────
@@ -206,7 +250,7 @@ public class ToolCallingService {
                     duplicateCount++;
                     log.warn("ToolCallingService round {}: duplicate tool calls, count={}",
                             round + 1, duplicateCount);
-                    if (duplicateCount >= MAX_DUPLICATE_ROUNDS) {
+                    if (duplicateCount >= toolCallingConfig.getMaxDuplicateRounds()) {
                         log.warn("ToolCallingService: duplicate tool calls exceeded limit, answering directly");
                         break;
                     }
@@ -217,7 +261,7 @@ public class ToolCallingService {
                         round + 1, response.getToolCalls().size());
 
                 // 记录 assistant 的工具调用消息
-                Map<String, String> assistantMsg = new HashMap<>();
+                Map<String, String> assistantMsg = new LinkedHashMap<>();
                 assistantMsg.put("role", "assistant");
                 assistantMsg.put("content", response.getContent() != null ? response.getContent() : "");
                 try {
@@ -240,6 +284,26 @@ public class ToolCallingService {
 
                 // 执行每个工具调用
                 for (ToolCall tc : response.getToolCalls()) {
+                    if (isDeadlineExceeded(deadline)) {
+                        timedOut = true;
+                        appendToolResultMessage(conversation, tc, timeoutResult());
+                        log.warn("ToolCallingService: request timeout reached, skipping tool {}", tc.getName());
+                        continue;
+                    }
+                    if (!isToolApproved(tc)) {
+                        ToolExecutor.ToolResult denied = approvalDeniedResult(tc);
+                        records.add(ToolCallRecord.builder()
+                                .round(round + 1)
+                                .toolName(tc.getName())
+                                .arguments(Map.of())
+                                .success(false)
+                                .result(denied.errorMessage())
+                                .durationMs(0)
+                                .build());
+                        appendToolResultMessage(conversation, tc, denied);
+                        log.warn("ToolCallingService: blocked unapproved tool {}", tc.getName());
+                        continue;
+                    }
                     long toolStart = System.currentTimeMillis();
 
                     // 解析参数
@@ -253,7 +317,16 @@ public class ToolCallingService {
                         args = Map.of("raw", tc.getArguments());
                     }
 
-                    if (executedTools >= MAX_TOOL_EXECUTIONS) {
+                    String idempotencyKey = idempotencyKey(tc, args);
+                    ToolExecutor.ToolResult curated = executedResults.get(idempotencyKey);
+                    if (curated != null) {
+                        appendToolResultMessage(conversation, tc, curated);
+                        log.info("ToolCallingService: reused result for duplicate tool call {} ({})",
+                                tc.getName(), idempotencyKey);
+                        continue;
+                    }
+
+                    if (executedTools >= toolCallingConfig.getMaxToolExecutions()) {
                         // Preserve the assistant/tool protocol pairing for the final LLM request,
                         // but do not expose an unexecuted call as a user-visible tool invocation.
                         appendToolResultMessage(conversation, tc, toolBudgetExceededResult());
@@ -264,6 +337,8 @@ public class ToolCallingService {
                     // 工具轮次与单轮并行调用是两个不同维度。这里额外限制实际执行数，
                     // 防止模型通过改写查询或一次返回多个调用绕过预算。
                     ToolExecutor.ToolResult toolResult = toolRegistry.executeTool(tc.getName(), args);
+                    curated = curateToolResult(toolResult);
+                    executedResults.put(idempotencyKey, curated);
                     executedTools++;
 
                     long toolDuration = System.currentTimeMillis() - toolStart;
@@ -271,22 +346,22 @@ public class ToolCallingService {
                             .round(round + 1)
                             .toolName(tc.getName())
                             .arguments(args)
-                            .success(toolResult.success())
-                            .result(toolResult.success() ? toolResult.content() : toolResult.errorMessage())
+                            .success(curated.success())
+                            .result(curated.success() ? curated.content() : curated.errorMessage())
                             .durationMs(toolDuration)
-                            .metadata(toolResult.metadata())
+                            .metadata(curated.metadata())
                             .build());
 
                     // 记录 tool 结果消息
-                    appendToolResultMessage(conversation, tc, toolResult);
+                    appendToolResultMessage(conversation, tc, curated);
 
                     log.info("ToolCallingService: {} executed (success={}, duration={}ms)",
                             tc.getName(), toolResult.success(), toolDuration);
                 }
 
-                if (executedTools >= MAX_TOOL_EXECUTIONS) {
+                if (executedTools >= toolCallingConfig.getMaxToolExecutions()) {
                     log.info("ToolCallingService: tool execution budget {} reached, summarizing",
-                            MAX_TOOL_EXECUTIONS);
+                            toolCallingConfig.getMaxToolExecutions());
                     break;
                 }
 
@@ -318,25 +393,60 @@ public class ToolCallingService {
             break;
         }
 
+        if (timedOut) {
+            log.warn("ToolCallingService: request timeout reached, returning fallback");
+            return ToolCallingResult.builder()
+                    .finalContent("抱歉，请求处理超时，请稍后重试或简化问题。")
+                    .totalTokens(totalTokens)
+                    .cachedTokens(cachedTokens)
+                    .cacheWriteTokens(cacheWriteTokens)
+                    .toolCallRecords(records)
+                    .durationMs(System.currentTimeMillis() - start)
+                    .success(false)
+                    .errorMessage("Request timeout")
+                    .build();
+        }
+        if (budgetExceeded) {
+            log.warn("ToolCallingService: total token budget {} exceeded, returning fallback",
+                    toolCallingConfig.getMaxTotalTokens());
+            return ToolCallingResult.builder()
+                    .finalContent("抱歉，本次请求的 Token 预算已用完，请简化问题或稍后重试。")
+                    .totalTokens(totalTokens)
+                    .cachedTokens(cachedTokens)
+                    .cacheWriteTokens(cacheWriteTokens)
+                    .toolCallRecords(records)
+                    .durationMs(System.currentTimeMillis() - start)
+                    .success(false)
+                    .errorMessage("Max total tokens exceeded")
+                    .build();
+        }
+
         // Tool budget/rounds/repeated calls, or a tool-enabled decision response, all converge on
         // one no-tool answer pass grounded in the collected results.
         log.info("ToolCallingService: generating final answer from collected tool results");
         try {
+            curateConversation(conversation);
             LlmParam finalParam = LlmParam.builder()
                     .model(model != null && !model.isBlank() ? model : client.getModelName())
                     .systemPrompt(finalAnswerSystemPrompt(systemPrompt))
                     .messages(new ArrayList<>(conversation))
                     .temperature(0.3)
-                    .maxTokens(PER_ROUND_MAX_TOKENS)
+                    .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                    .cacheKey(opts.cacheKey())
+                    .cacheSystemBreakpoint(true)
                     .build();
             LlmResponse finalResp = client.chatSync(finalParam);
             if (finalResp.isSuccess() && finalResp.getContent() != null && !finalResp.getContent().isBlank()) {
                 if (finalResp.getTokenUsage() != null) {
                     totalTokens += finalResp.getTokenUsage().getTotalTokens();
+                    cachedTokens += finalResp.getTokenUsage().getCachedTokens();
+                    cacheWriteTokens += finalResp.getTokenUsage().getCacheWriteTokens();
                 }
                 return ToolCallingResult.builder()
                         .finalContent(finalResp.getContent())
                         .totalTokens(totalTokens)
+                        .cachedTokens(cachedTokens)
+                        .cacheWriteTokens(cacheWriteTokens)
                         .toolCallRecords(records)
                         .durationMs(System.currentTimeMillis() - start)
                         .success(true)
@@ -353,6 +463,8 @@ public class ToolCallingService {
                         .map(ToolCallRecord::getToolName)
                         .collect(Collectors.joining(", ")))
                 .totalTokens(totalTokens)
+                .cachedTokens(cachedTokens)
+                .cacheWriteTokens(cacheWriteTokens)
                 .toolCallRecords(records)
                 .durationMs(System.currentTimeMillis() - start)
                 .success(false)
@@ -384,8 +496,36 @@ public class ToolCallingService {
             String systemPrompt,
             String userMessage,
             List<Map<String, String>> history) {
+        return executeWithToolsStream(client, model, systemPrompt, userMessage, history,
+                ToolCallingOptions.none());
+    }
 
-        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions();
+    /** Stream tool orchestration with cache key and tool exclusion options. */
+    public Flux<String> executeWithToolsStream(
+            BaseLlmClient client,
+            String model,
+            String systemPrompt,
+            String userMessage,
+            List<Map<String, String>> history,
+            ToolCallingOptions options) {
+        return executeWithToolsStream(client, model, systemPrompt, userMessage, history,
+                options, usage -> { });
+    }
+
+    /** Stream tool orchestration with cache key, tool exclusion options and token usage callback. */
+    public Flux<String> executeWithToolsStream(
+            BaseLlmClient client,
+            String model,
+            String systemPrompt,
+            String userMessage,
+            List<Map<String, String>> history,
+            ToolCallingOptions options,
+            Consumer<LlmResponse.TokenUsage> usageSink) {
+
+        ToolCallingOptions opts = options == null ? ToolCallingOptions.none() : options;
+        Consumer<LlmResponse.TokenUsage> sink = usageSink == null ? usage -> { } : usageSink;
+
+        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions(opts.excludedTools());
         if (toolDefinitions.isEmpty()) {
             return Flux.just("抱歉，当前没有可用工具。");
         }
@@ -399,10 +539,16 @@ public class ToolCallingService {
         }
         conversation.add(Map.of("role", "user", "content", userMessage));
 
+        long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
+                ? System.currentTimeMillis() + toolCallingConfig.getRequestTimeoutMs()
+                : Long.MAX_VALUE;
+        Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
+        AtomicLong totalTokens = new AtomicLong(0);
         // 连续工具失败计数：失败过多时跳过工具直接回答，避免长时间无意义重试
         AtomicInteger failedTools = new AtomicInteger(0);
         return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
-                new AtomicInteger(0), new AtomicInteger(0));
+                new AtomicInteger(0), new AtomicInteger(0), deadline, executedResults, totalTokens,
+                opts, sink);
     }
 
     /**
@@ -412,29 +558,48 @@ public class ToolCallingService {
                                       List<Map<String, String>> conversation, int round,
                                       List<Map<String, Object>> toolDefinitions,
                                       AtomicInteger failedTools, AtomicInteger duplicateRounds,
-                                      AtomicInteger executedTools) {
-        if (round >= MAX_TOOL_ROUNDS) {
-            log.warn("Tool stream: max rounds {} reached, answering with collected tool results", MAX_TOOL_ROUNDS);
+                                      AtomicInteger executedTools,
+                                      long deadline,
+                                      Map<String, ToolExecutor.ToolResult> executedResults,
+                                      AtomicLong totalTokens,
+                                      ToolCallingOptions options,
+                                      Consumer<LlmResponse.TokenUsage> usageSink) {
+        if (isDeadlineExceeded(deadline)) {
+            log.warn("Tool stream: request timeout reached, stopping");
+            return timeoutFlux();
+        }
+        if (isTokenBudgetExceeded(totalTokens.get())) {
+            log.warn("Tool stream: total token budget {} exceeded, stopping",
+                    toolCallingConfig.getMaxTotalTokens());
+            return tokenBudgetFlux();
+        }
+        if (round >= toolCallingConfig.getMaxToolRounds()) {
+            log.warn("Tool stream: max rounds {} reached, answering with collected tool results",
+                    toolCallingConfig.getMaxToolRounds());
             // 达到轮次上限：让 LLM 基于已有上下文（含各轮工具结果）流式回答，而不是输出错误提示；
             // onErrorReturn 兜底：LLM 调用失败时输出友好文本而非 error 事件
-            return finalAnswerFlux(client, model, systemPrompt, conversation)
+            return finalAnswerFlux(client, model, systemPrompt, conversation, options, deadline,
+                    totalTokens, usageSink)
                     .onErrorReturn("抱歉，暂时无法获取最终回答，请稍后重试或简化问题。");
         }
 
         // 工具连续失败过多：跳过工具调用，直接让 LLM 基于已有上下文流式回答
-        if (failedTools.get() >= MAX_CONSECUTIVE_TOOL_FAILURES) {
+        if (failedTools.get() >= toolCallingConfig.getMaxConsecutiveToolFailures()) {
             log.info("Tool stream: {} consecutive tool failures, skipping tools and answering directly",
                     failedTools.get());
-            return finalAnswerFlux(client, model, systemPrompt, conversation);
+            return finalAnswerFlux(client, model, systemPrompt, conversation, options, deadline,
+                    totalTokens, usageSink);
         }
 
-        if (executedTools.get() >= MAX_TOOL_EXECUTIONS) {
+        if (executedTools.get() >= toolCallingConfig.getMaxToolExecutions()) {
             log.info("Tool stream: tool execution budget {} reached, answering with collected results",
-                    MAX_TOOL_EXECUTIONS);
-            return finalAnswerFlux(client, model, systemPrompt, conversation);
+                    toolCallingConfig.getMaxToolExecutions());
+            return finalAnswerFlux(client, model, systemPrompt, conversation, options, deadline,
+                    totalTokens, usageSink);
         }
 
         // ── 决策轮：同步调用快速获取工具调用决策 ────────────────
+        curateConversation(conversation);
         LlmParam param = LlmParam.builder()
                 .model(model != null && !model.isBlank() ? model : client.getModelName())
                 .systemPrompt(systemPrompt)
@@ -442,7 +607,9 @@ public class ToolCallingService {
                 .tools(toolDefinitions)
                 .toolChoice("auto")
                 .temperature(0.7)
-                .maxTokens(PER_ROUND_MAX_TOKENS)
+                .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                .cacheKey(options.cacheKey())
+                .cacheSystemBreakpoint(true)
                 .build();
 
         LlmResponse response = client.chatSync(param);
@@ -450,6 +617,16 @@ public class ToolCallingService {
         if (!response.isSuccess()) {
             log.warn("ToolCallingService stream: model call failed: {}", response.getErrorMessage());
             return Flux.just("抱歉，模型服务暂时不可用，请稍后重试。");
+        }
+
+        if (response.getTokenUsage() != null) {
+            usageSink.accept(response.getTokenUsage());
+            totalTokens.addAndGet(response.getTokenUsage().getTotalTokens());
+        }
+        if (isTokenBudgetExceeded(totalTokens.get())) {
+            log.warn("Tool stream: total token budget {} exceeded after round {}, stopping",
+                    toolCallingConfig.getMaxTotalTokens(), round + 1);
+            return tokenBudgetFlux();
         }
 
         // ── LLM 要求调用工具 ────────────────────
@@ -465,9 +642,10 @@ public class ToolCallingService {
                 duplicateRounds.incrementAndGet();
                 log.warn("Tool stream: duplicate tool calls round {}, count={}",
                         round + 1, duplicateRounds.get());
-                if (duplicateRounds.get() >= MAX_DUPLICATE_ROUNDS) {
+                if (duplicateRounds.get() >= toolCallingConfig.getMaxDuplicateRounds()) {
                     log.warn("Tool stream: duplicate tool calls exceeded limit, answering directly");
-                    return finalAnswerFlux(client, model, systemPrompt, conversation);
+                    return finalAnswerFlux(client, model, systemPrompt, conversation, options, deadline,
+                            totalTokens, usageSink);
                 }
             } else {
                 duplicateRounds.set(0);
@@ -476,7 +654,7 @@ public class ToolCallingService {
                     round + 1, toolCalls.size());
 
             // 记录 assistant 的工具调用消息
-            Map<String, String> assistantMsg = new HashMap<>();
+            Map<String, String> assistantMsg = new LinkedHashMap<>();
             assistantMsg.put("role", "assistant");
             // 清除决策轮 content 中的 XML 工具调用文本，避免下一轮模型复读（history poisoning）
             assistantMsg.put("content", cleanXmlToolCalls(response.getContent()));
@@ -502,6 +680,37 @@ public class ToolCallingService {
             // 再异步衔接下一轮 —— 全部为 Flux 组合，无嵌套订阅
             Flux<String> roundFlux = Flux.empty();
             for (LlmResponse.ToolCall tc : toolCalls) {
+                if (isDeadlineExceeded(deadline)) {
+                    appendToolResultMessage(conversation, tc, timeoutResult());
+                    roundFlux = Flux.concat(roundFlux, Flux.just(EVENT_PREFIX + buildStatusJson(
+                            "请求处理超时，已停止后续工具调用...")));
+                    continue;
+                }
+                if (!isToolApproved(tc)) {
+                    ToolExecutor.ToolResult denied = approvalDeniedResult(tc);
+                    appendToolResultMessage(conversation, tc, denied);
+                    failedTools.incrementAndGet();
+                    roundFlux = Flux.concat(roundFlux,
+                            Flux.just(EVENT_PREFIX + buildToolCallJson(tc, round + 1)),
+                            Flux.just(EVENT_PREFIX + buildStatusJson(
+                                    "工具需要审批，已被阻止执行: " + tc.getName())),
+                            Flux.just(EVENT_PREFIX + buildToolResultJson(
+                                    tc, denied, 0, round + 1)));
+                    continue;
+                }
+
+                String idempotencyKey = idempotencyKey(tc, parseToolArguments(tc.getArguments()));
+                ToolExecutor.ToolResult cached = executedResults.get(idempotencyKey);
+                if (cached != null) {
+                    appendToolResultMessage(conversation, tc, cached);
+                    roundFlux = Flux.concat(roundFlux,
+                            Flux.just(EVENT_PREFIX + buildToolCallJson(tc, round + 1)),
+                            Flux.just(EVENT_PREFIX + buildStatusJson("检测到重复工具调用，复用已有结果")),
+                            Flux.just(EVENT_PREFIX + buildToolResultJson(
+                                    tc, cached, cached.durationMs(), round + 1)));
+                    continue;
+                }
+
                 boolean executionReserved = tryReserveToolExecution(executedTools);
                 if (!executionReserved) {
                     // Keep the tool protocol complete for the next model request without emitting
@@ -528,8 +737,10 @@ public class ToolCallingService {
                     }
                     long toolDuration = System.currentTimeMillis() - toolStart;
 
+                    ToolExecutor.ToolResult curated = curateToolResult(toolResult);
+                    executedResults.put(idempotencyKey, curated);
                     // 记录 tool 结果消息（下一轮对话上下文需要）
-                    appendToolResultMessage(conversation, tc, toolResult);
+                    appendToolResultMessage(conversation, tc, curated);
 
                     log.info("ToolCallingService stream: {} executed (success={}, duration={}ms)",
                             tc.getName(), toolResult.success(), toolDuration);
@@ -549,12 +760,13 @@ public class ToolCallingService {
             return Flux.concat(roundFlux,
                     Flux.defer(() -> runToolRound(client, model, systemPrompt,
                             conversation, round + 1, toolDefinitions, failedTools, duplicateRounds,
-                            executedTools)));
+                            executedTools, deadline, executedResults, totalTokens, options, usageSink)));
         }
 
         // ── 最终回答：真流式（不带 tools，单层 Flux 与普通对话路径一致）──
         log.info("ToolCallingService stream round {}: final answer (streaming)", round + 1);
-        return finalAnswerFlux(client, model, systemPrompt, conversation);
+        return finalAnswerFlux(client, model, systemPrompt, conversation, options, deadline,
+                totalTokens, usageSink);
     }
 
     /**
@@ -685,26 +897,58 @@ public class ToolCallingService {
      * 最终回答轮：不带 tools 的 chatStream 真流式（与普通对话路径一致，保证 token 级即时推送）
      */
     private Flux<String> finalAnswerFlux(BaseLlmClient client, String model, String systemPrompt,
-                                         List<Map<String, String>> conversation) {
+                                         List<Map<String, String>> conversation,
+                                         ToolCallingOptions options,
+                                         long deadline,
+                                         AtomicLong totalTokens,
+                                         Consumer<LlmResponse.TokenUsage> usageSink) {
+        if (isDeadlineExceeded(deadline)) {
+            return Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。");
+        }
+        curateConversation(conversation);
         LlmParam finalParam = LlmParam.builder()
                 .model(model != null && !model.isBlank() ? model : client.getModelName())
                 .systemPrompt(finalAnswerSystemPrompt(systemPrompt))
                 .messages(new ArrayList<>(conversation))
                 .temperature(0.7)
-                .maxTokens(PER_ROUND_MAX_TOKENS)
+                .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                .cacheKey(options.cacheKey())
+                .cacheSystemBreakpoint(true)
                 .build();
-        return client.chatStream(finalParam)
+        AtomicReference<LlmResponse.TokenUsage> lastUsage = new AtomicReference<>();
+        Flux<String> answerFlux = client.chatStream(finalParam, usage -> {
+                    if (usageSink != null) {
+                        usageSink.accept(usage);
+                    }
+                    lastUsage.set(usage);
+                })
+                .doOnComplete(() -> {
+                    LlmResponse.TokenUsage usage = lastUsage.get();
+                    if (usage != null) {
+                        totalTokens.addAndGet(usage.getTotalTokens());
+                    }
+                })
                 .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX))
                 // 兜底：过滤流式中残留的 XML 工具调用块（兼容全角竖线变体 <|｜invoke>）
                 .filter(chunk -> !chunk.contains("<invoke") && !chunk.contains("<|｜invoke"));
+        if (toolCallingConfig.getRequestTimeoutMs() > 0) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。");
+            }
+            answerFlux = answerFlux.timeout(Duration.ofMillis(remaining),
+                    Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。"));
+        }
+        return answerFlux;
     }
 
     /**
      * 获取所有已启用且有执行器的工具定义（OpenAI function calling 格式）
      */
-    private List<Map<String, Object>> enabledToolDefinitions() {
+    private List<Map<String, Object>> enabledToolDefinitions(Set<String> excludedTools) {
         return toolRegistry.getAllTools().stream()
                 .filter(t -> toolRegistry.getExecutor(t.getName()) != null)
+                .filter(t -> excludedTools == null || !excludedTools.contains(t.getName()))
                 .map(this::toOpenAiToolFormat)
                 .collect(Collectors.toList());
     }
@@ -731,7 +975,9 @@ public class ToolCallingService {
         } catch (Exception e) {
             args = tc.getArguments();
         }
-        data.put("arguments", args);
+        if (args != null) {
+            data.put("arguments", args);
+        }
         return writeEventJson(data);
     }
 
@@ -743,6 +989,15 @@ public class ToolCallingService {
         data.put("type", "tool_result");
         data.put("round", round);
         data.put("name", tc.getName());
+        Object args;
+        try {
+            args = objectMapper.readValue(tc.getArguments(), Object.class);
+        } catch (Exception e) {
+            args = tc.getArguments();
+        }
+        if (args != null) {
+            data.put("arguments", args);
+        }
         data.put("success", result.success());
         data.put("durationMs", durationMs);
         String resultText = result.success() ? result.content() : result.errorMessage();
@@ -771,14 +1026,121 @@ public class ToolCallingService {
     private void appendToolResultMessage(List<Map<String, String>> conversation,
                                          LlmResponse.ToolCall toolCall,
                                          ToolExecutor.ToolResult toolResult) {
-        Map<String, String> toolMsg = new HashMap<>();
+        Map<String, String> toolMsg = new LinkedHashMap<>();
         toolMsg.put("role", "tool");
         toolMsg.put("tool_call_id", toolCall.getId());
         toolMsg.put("name", toolCall.getName());
         toolMsg.put("content", toolResult.success()
                 ? toolResult.content()
                 : "Error: " + toolResult.errorMessage());
+        if (toolResult.metadata() != null && toolResult.metadata().containsKey("resultId")) {
+            toolMsg.put("result_id", String.valueOf(toolResult.metadata().get("resultId")));
+        }
         conversation.add(toolMsg);
+    }
+
+    /**
+     * 大工具结果暂存：完整内容写入 ToolResultStore，上下文只保留预览 + result_id。
+     * 模型需要细节时通过 tool_result_lookup 按需取回。
+     */
+    private ToolExecutor.ToolResult curateToolResult(ToolExecutor.ToolResult result) {
+        if (!result.success() || result.content() == null
+                || result.content().length() <= contextConfig.getToolResultMaxChars()) {
+            return result;
+        }
+        String content = result.content();
+        String id = toolResultStore.store(content, result.metadata());
+        if (id == null) {
+            return result;
+        }
+        String preview = content.length() <= contextConfig.getToolResultPreviewChars()
+                ? content
+                : content.substring(0, contextConfig.getToolResultPreviewChars());
+        String curated = preview
+                + "\n\n[完整结果已暂存，result_id=" + id
+                + "；如需细节，请调用 tool_result_lookup 工具，参数 result_id=" + id
+                + "（每次只取需要的片段，不要整段要求重复返回）]";
+        Map<String, Object> metadata = new LinkedHashMap<>(result.metadata());
+        metadata.put("resultId", id);
+        return ToolExecutor.ToolResult.ok(curated, result.durationMs(), metadata);
+    }
+
+    /**
+     * 上下文编辑（tool-result clearing）：当工具调用对话超过 Token 水位时，
+     * 从最旧开始把工具结果替换为占位符，始终保留最近 N 条。
+     * 被清理的结果仍可通过 tool_result_lookup 取回（未过期时）。
+     */
+    private void curateConversation(List<Map<String, String>> conversation) {
+        if (conversation == null || conversation.isEmpty()
+                || estimateConversationTokens(conversation) <= contextConfig.getConversationTokenBudget()) {
+            return;
+        }
+
+        // 找出需要保留的最近 N 条 tool 消息
+        int keepLast = Math.max(1, contextConfig.getKeepLastToolResults());
+        int toolMessages = 0;
+        for (int i = conversation.size() - 1; i >= 0; i--) {
+            if ("tool".equals(conversation.get(i).get("role"))) {
+                toolMessages++;
+                if (toolMessages >= keepLast) {
+                    break;
+                }
+            }
+        }
+
+        int cleared = 0;
+        int toolIndexFromEnd = 0;
+        for (int i = 0; i < conversation.size(); i++) {
+            Map<String, String> msg = conversation.get(i);
+            if (!"tool".equals(msg.get("role"))) {
+                continue;
+            }
+            toolIndexFromEnd = 0;
+            for (int j = i + 1; j < conversation.size(); j++) {
+                if ("tool".equals(conversation.get(j).get("role"))) {
+                    toolIndexFromEnd++;
+                }
+            }
+            if (toolIndexFromEnd < keepLast) {
+                continue; // 保留最近几条
+            }
+            if (isClearedToolResult(msg)) {
+                continue;
+            }
+            String resultId = msg.get("result_id");
+            String placeholder = resultId != null && !resultId.isBlank()
+                    ? "[该工具结果已被清理以节省上下文；如需细节，请调用 tool_result_lookup 工具，参数 result_id="
+                    + resultId + "。]"
+                    : "[该工具结果已被清理以节省上下文；如需原始数据，请重新调用对应工具。]";
+            msg.put("content", placeholder);
+            cleared++;
+            if (estimateConversationTokens(conversation) <= contextConfig.getConversationTokenBudget()) {
+                break;
+            }
+        }
+        if (cleared > 0) {
+            log.info("ToolCallingService: cleared {} old tool result(s) to keep conversation under {} tokens",
+                    cleared, contextConfig.getConversationTokenBudget());
+        }
+    }
+
+    private boolean isClearedToolResult(Map<String, String> message) {
+        String content = message.get("content");
+        return content != null && content.startsWith("[该工具结果已被清理");
+    }
+
+    private long estimateConversationTokens(List<Map<String, String>> conversation) {
+        long tokens = 0;
+        for (Map<String, String> msg : conversation) {
+            tokens += 4;
+            if (msg.get("content") != null) {
+                tokens += TokenUtil.estimateTokens(msg.get("content"));
+            }
+            if (msg.get("tool_calls") != null) {
+                tokens += TokenUtil.estimateTokens(msg.get("tool_calls"));
+            }
+        }
+        return tokens;
     }
 
     private ToolExecutor.ToolResult toolBudgetExceededResult() {
@@ -786,10 +1148,64 @@ public class ToolCallingService {
                 "工具调用预算已用完，请基于已有工具结果给出最终回答。", 0);
     }
 
+    private ToolExecutor.ToolResult timeoutResult() {
+        return ToolExecutor.ToolResult.fail(
+                "请求处理超时，已停止工具调用。", 0);
+    }
+
+    private ToolExecutor.ToolResult approvalDeniedResult(LlmResponse.ToolCall toolCall) {
+        return ToolExecutor.ToolResult.fail(
+                "工具需要审批，已被阻止执行: " + toolCall.getName()
+                        + "。请将工具加入 myagent.tool-calling.approved-tools 后再试。", 0);
+    }
+
+    private boolean isDeadlineExceeded(long deadline) {
+        return deadline != Long.MAX_VALUE && System.currentTimeMillis() > deadline;
+    }
+
+    private boolean isTokenBudgetExceeded(long totalTokens) {
+        return toolCallingConfig.getMaxTotalTokens() > 0
+                && totalTokens >= toolCallingConfig.getMaxTotalTokens();
+    }
+
+    private boolean isToolApproved(LlmResponse.ToolCall toolCall) {
+        ToolDefinition definition = toolRegistry.getTool(toolCall.getName());
+        boolean requiresApproval = definition != null && definition.isRequiresApproval()
+                || toolCallingConfig.getRequiresApprovalTools().contains(toolCall.getName());
+        if (!requiresApproval) {
+            return true;
+        }
+        if ("disabled".equalsIgnoreCase(toolCallingConfig.getApprovalPolicy())) {
+            return true;
+        }
+        return toolCallingConfig.getApprovedTools().contains(toolCall.getName());
+    }
+
+    private String idempotencyKey(LlmResponse.ToolCall toolCall, Map<String, Object> args) {
+        try {
+            Map<String, Object> normalized = args == null ? Map.of() : new TreeMap<>(args);
+            return toolCall.getName() + "\n" + objectMapper.writeValueAsString(normalized);
+        } catch (JsonProcessingException e) {
+            return toolCall.getName() + "\n" + toolCall.getArguments();
+        }
+    }
+
+    private Flux<String> timeoutFlux() {
+        return Flux.concat(
+                Flux.just(EVENT_PREFIX + buildStatusJson("请求处理超时，已停止工具调用...")),
+                Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。"));
+    }
+
+    private Flux<String> tokenBudgetFlux() {
+        return Flux.concat(
+                Flux.just(EVENT_PREFIX + buildStatusJson("Token 预算已用完，已停止工具调用...")),
+                Flux.just("抱歉，本次请求的 Token 预算已用完，请简化问题或稍后重试。"));
+    }
+
     private boolean tryReserveToolExecution(AtomicInteger executedTools) {
         while (true) {
             int current = executedTools.get();
-            if (current >= MAX_TOOL_EXECUTIONS) {
+            if (current >= toolCallingConfig.getMaxToolExecutions()) {
                 return false;
             }
             if (executedTools.compareAndSet(current, current + 1)) {
@@ -858,6 +1274,15 @@ public class ToolCallingService {
     public boolean hasAvailableTools() {
         return toolRegistry.getAllTools().stream()
                 .anyMatch(t -> toolRegistry.getExecutor(t.getName()) != null);
+    }
+
+    /**
+     * 检查是否存在可用工具（排除指定工具，用于子 Agent 防递归判断）
+     */
+    public boolean hasAvailableToolsExcept(Set<String> excludedTools) {
+        return toolRegistry.getAllTools().stream()
+                .anyMatch(t -> toolRegistry.getExecutor(t.getName()) != null
+                        && (excludedTools == null || !excludedTools.contains(t.getName())));
     }
 
     /**
