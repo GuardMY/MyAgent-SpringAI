@@ -96,7 +96,7 @@ async function submit() {
           <p>{{ mode === 'login' ? '使用你的账号继续工作' : '注册后即可开始使用工作台' }}</p>
         </div>
 
-        <el-form class="auth-form" @submit.prevent="submit">
+        <el-form class="auth-form" label-width="auto" @submit.prevent="submit">
           <el-form-item label="用户名">
             <el-input
               v-model="form.username"

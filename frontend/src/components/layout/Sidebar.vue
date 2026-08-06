@@ -423,6 +423,7 @@ onMounted(() => {
 
 /* ---- Footer ---- */
 .sidebar-footer {
+  margin-top: auto;
   padding: 12px 16px;
   border-top: 1px solid var(--border-color);
   flex-shrink: 0;

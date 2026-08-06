@@ -37,6 +37,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         this(tokenProvider, userService, new TokenRevocationService());
     }
 
+    /**
+     * StreamingResponseBody completes through a servlet ASYNC redispatch. The
+     * SecurityContext is request-scoped for this stateless JWT application, so
+     * authenticate that dispatch from the original Bearer header as well.
+     */
+    @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        return false;
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
