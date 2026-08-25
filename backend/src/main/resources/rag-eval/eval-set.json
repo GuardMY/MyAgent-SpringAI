@@ -1,0 +1,23 @@
+[
+  {
+    "query": "公司年假制度是什么？能休几天？",
+    "kbId": null,
+    "mode": "hybrid",
+    "keyword": "年假",
+    "expectedPhrases": ["年假", "年休假"]
+  },
+  {
+    "query": "报销流程和发票要求",
+    "kbId": null,
+    "mode": "hybrid",
+    "keyword": "报销",
+    "expectedPhrases": ["报销", "发票"]
+  },
+  {
+    "query": "远程办公申请条件",
+    "kbId": null,
+    "mode": "hybrid",
+    "keyword": "远程办公",
+    "expectedPhrases": ["远程办公", "申请"]
+  }
+]

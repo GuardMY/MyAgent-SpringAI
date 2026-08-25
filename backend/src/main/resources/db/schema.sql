@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS knowledge_base (
     embedding_model VARCHAR(100) DEFAULT 'text-embedding-3-small' COMMENT '嵌入模型',
     chunk_size INT DEFAULT 500 COMMENT '默认分块大小',
     chunk_overlap INT DEFAULT 50 COMMENT '默认分块重叠',
+    chunk_strategy VARCHAR(20) DEFAULT 'recursive' COMMENT '分块策略: recursive/fixed/markdown/sentence/paragraph/faq',
     doc_count INT DEFAULT 0 COMMENT '文档数量',
     chunk_count INT DEFAULT 0 COMMENT '分块总数',
     deleted TINYINT DEFAULT 0 COMMENT '逻辑删除',
@@ -189,26 +190,18 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk (
     INDEX idx_vector_id (vector_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='文档分块表';
 
--- LLM 提供商配置表 (v0.1.3: 支持前端动态管理 LLM 配置)
-CREATE TABLE IF NOT EXISTS llm_provider_config (
+-- RAG 用户反馈表 (badcase 飞轮)
+CREATE TABLE IF NOT EXISTS rag_feedback (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
-    provider VARCHAR(50) NOT NULL COMMENT '提供商名称 (唯一标识)',
-    api_key VARCHAR(512) DEFAULT NULL COMMENT 'API Key',
-    base_url VARCHAR(500) NOT NULL COMMENT 'API Base URL',
-    model VARCHAR(100) NOT NULL COMMENT '模型名称',
-    enabled TINYINT DEFAULT 1 COMMENT '是否启用',
-    preset TINYINT DEFAULT 0 COMMENT '是否为预置配置 (预置不可删除)',
-    sort_order INT DEFAULT 0 COMMENT '排序顺序',
-    remark VARCHAR(255) DEFAULT NULL COMMENT '备注描述',
+    session_id VARCHAR(64) DEFAULT NULL COMMENT '会话ID',
+    query TEXT NOT NULL COMMENT '用户问题',
+    useful TINYINT DEFAULT NULL COMMENT '是否有用: 1有用/0没用/NULL未知',
+    comment VARCHAR(1000) DEFAULT NULL COMMENT '用户补充说明',
+    chunk_ids TEXT DEFAULT NULL COMMENT '命中的chunk_id列表(JSON)',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    UNIQUE INDEX idx_provider (provider),
-    INDEX idx_enabled (enabled)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='LLM提供商配置表';
-
--- 插入默认 LLM 配置 (仅预置 DeepSeek)
-INSERT IGNORE INTO llm_provider_config (provider, api_key, base_url, model, enabled, preset, sort_order, remark) VALUES
-('deepseek', 'sk-your-deepseek-api-key', 'https://api.deepseek.com', 'deepseek-chat', 1, 1, 0, 'DeepSeek 默认配置');
+    INDEX idx_session_id (session_id),
+    INDEX idx_create_time (create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='RAG用户反馈表';
 
 -- 插入默认意图配置
 INSERT IGNORE INTO intent_config (intent_type, name, description, keywords, priority, enabled, requires_llm) VALUES

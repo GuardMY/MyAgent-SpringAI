@@ -49,7 +49,7 @@ public class SseBroadcaster {
     /**
      * 监听健康状态变更事件，广播给所有订阅者
      */
-    @Async
+    @Async("healthEventExecutor")
     @EventListener
     public void onHealthStatusChange(HealthStatusChangeEvent event) {
         Map<String, Object> data = Map.of(

@@ -23,6 +23,9 @@ public class KnowledgeBaseDTO {
 
     private Integer chunkOverlap;
 
+    /** 分块策略: recursive | fixed | markdown | sentence | paragraph | faq */
+    private String chunkStrategy;
+
     // ── Response ──
     private Long id;
     private String embeddingModel;

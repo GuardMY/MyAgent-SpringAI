@@ -9,8 +9,10 @@ import com.myagent.dao.mapper.KnowledgeBaseMapper;
 import com.myagent.dao.mapper.KnowledgeChunkMapper;
 import com.myagent.dao.mapper.KnowledgeDocumentMapper;
 import com.myagent.plugin.rag.DocumentParser;
+import com.myagent.plugin.rag.DocumentCleaner;
 import com.myagent.plugin.rag.EmbeddingService;
 import com.myagent.plugin.rag.RagCacheVersionService;
+import com.myagent.plugin.rag.SemanticChunker;
 import com.myagent.plugin.rag.TextChunker;
 import com.myagent.plugin.rag.VectorStore;
 import com.myagent.plugin.rag.impl.DocumentParserRegistry;
@@ -24,6 +26,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -41,7 +44,9 @@ public class KnowledgeDocumentService {
     private final KnowledgeDocumentMapper docMapper;
     private final KnowledgeChunkMapper chunkMapper;
     private final KnowledgeBaseService kbService;
+    private final DocumentCleaner documentCleaner;
     private final TextChunker textChunker;
+    private final SemanticChunker semanticChunker;
     private final EmbeddingService embeddingService;
     private final VectorStore vectorStore;
     private final DocumentParserRegistry parserRegistry;
@@ -271,11 +276,19 @@ public class KnowledgeDocumentService {
                 : ragConfig.getChunk().getDefaultSize();
         int overlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap()
                 : ragConfig.getChunk().getDefaultOverlap();
+        String strategy = kb.getChunkStrategy() != null && !kb.getChunkStrategy().isBlank()
+                ? kb.getChunkStrategy() : ragConfig.getChunk().getStrategy();
 
-        // 1. 文本分块
-        List<TextChunker.TextChunk> chunks = textChunker.fixedSizeChunk(content, chunkSize, overlap);
-        log.info("Ingestion: doc {} chunked into {} pieces (size={}, overlap={})",
-                doc.getId(), chunks.size(), chunkSize, overlap);
+        // 1. 清洗噪声（页眉页脚/目录/页码/水印式重复行）后按策略分块
+        String cleaned = documentCleaner.clean(content);
+        if (cleaned == null || cleaned.isBlank()) {
+            throw new RuntimeException("文档内容清洗后为空");
+        }
+        List<TextChunker.TextChunk> chunks = "semantic".equals(strategy)
+                ? semanticChunker.chunk(cleaned, chunkSize, overlap)
+                : textChunker.chunk(cleaned, strategy, chunkSize, overlap);
+        log.info("Ingestion: doc {} chunked into {} pieces (strategy={}, size={}, overlap={})",
+                doc.getId(), chunks.size(), strategy, chunkSize, overlap);
 
         if (chunks.isEmpty()) {
             throw new RuntimeException("文档分块结果为空");
@@ -300,12 +313,8 @@ public class KnowledgeDocumentService {
             }
             String vectorId = "doc-" + doc.getId() + "-chunk-" + chunk.index();
 
-            // 当前向量存储写入向量
-            Map<String, String> meta = new HashMap<>();
-            meta.put("content", chunk.content());
-            meta.put("kb_id", String.valueOf(doc.getKbId()));
-            meta.put("doc_id", String.valueOf(doc.getId()));
-            meta.put("chunk_index", String.valueOf(chunk.index()));
+            // 当前向量存储写入向量（携带完整元数据：文档名、来源、版本、时间、权限标签）
+            Map<String, String> meta = buildChunkMetadata(doc, chunk);
             vectorStore.insert(vectorId, vector, meta);
 
             // MySQL 存储元数据
@@ -329,6 +338,24 @@ public class KnowledgeDocumentService {
         docMapper.updateById(doc);
 
         log.info("Ingestion: doc {} ingested {} chunks successfully", doc.getId(), chunks.size());
+    }
+
+    private Map<String, String> buildChunkMetadata(KnowledgeDocument doc,
+                                                   TextChunker.TextChunk chunk) {
+        Map<String, String> meta = new HashMap<>();
+        meta.put("content", chunk.content());
+        meta.put("kb_id", String.valueOf(doc.getKbId()));
+        meta.put("doc_id", String.valueOf(doc.getId()));
+        meta.put("chunk_index", String.valueOf(chunk.index()));
+        meta.put("doc_title", doc.getTitle() == null ? "" : doc.getTitle());
+        meta.put("file_name", doc.getFileName() == null ? "" : doc.getFileName());
+        meta.put("source_type", doc.getSourceType() == null ? "" : doc.getSourceType());
+        meta.put("file_type", doc.getFileType() == null ? "" : doc.getFileType());
+        meta.put("doc_time", doc.getCreateTime() != null
+                ? doc.getCreateTime().toString() : LocalDateTime.now().toString());
+        meta.put("version", "v1");
+        meta.put("permission", "public");
+        return meta;
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.myagent.plugin.rag.impl;
 
 import com.myagent.config.RagConfig;
+import com.myagent.config.RestClientConfig;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -108,7 +109,7 @@ class SpringAiEmbeddingServiceTest {
 
     @Configuration(proxyBeanMethods = false)
     @EnableConfigurationProperties(RagConfig.class)
-    @Import(SpringAiEmbeddingService.class)
+    @Import({SpringAiEmbeddingService.class, RestClientConfig.class})
     static class EmbeddingServiceTestConfiguration {
     }
 }

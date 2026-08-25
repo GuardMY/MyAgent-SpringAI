@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * 知识库管理服务
@@ -25,6 +26,9 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 public class KnowledgeBaseService {
+
+    private static final Set<String> SUPPORTED_CHUNK_STRATEGIES = Set.of(
+            "recursive", "fixed", "markdown", "sentence", "paragraph", "faq", "semantic");
 
     private final KnowledgeBaseMapper kbMapper;
     private final KnowledgeDocumentMapper docMapper;
@@ -42,6 +46,10 @@ public class KnowledgeBaseService {
         if (kb.getChunkOverlap() == null || kb.getChunkOverlap() < 0) {
             kb.setChunkOverlap(50);
         }
+        if (kb.getChunkStrategy() == null || kb.getChunkStrategy().isBlank()) {
+            kb.setChunkStrategy(ragConfig.getChunk().getStrategy());
+        }
+        validateChunkStrategy(kb.getChunkStrategy());
         if (kb.getEmbeddingModel() == null || kb.getEmbeddingModel().isBlank()) {
             kb.setEmbeddingModel(ragConfig.getEmbedding().getModel());
         }
@@ -73,9 +81,20 @@ public class KnowledgeBaseService {
         if (update.getChunkOverlap() != null && update.getChunkOverlap() >= 0) {
             kb.setChunkOverlap(update.getChunkOverlap());
         }
+        if (update.getChunkStrategy() != null && !update.getChunkStrategy().isBlank()) {
+            validateChunkStrategy(update.getChunkStrategy());
+            kb.setChunkStrategy(update.getChunkStrategy());
+        }
         kbMapper.updateById(kb);
         log.info("KnowledgeBaseService: updated kb id={}", kbId);
         return kb;
+    }
+
+    private void validateChunkStrategy(String strategy) {
+        if (!SUPPORTED_CHUNK_STRATEGIES.contains(strategy)) {
+            throw new IllegalArgumentException("未知分块策略: " + strategy
+                    + "，支持: " + SUPPORTED_CHUNK_STRATEGIES);
+        }
     }
 
     /**

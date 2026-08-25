@@ -4,6 +4,8 @@ import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -12,6 +14,8 @@ import java.util.function.Consumer;
  */
 @Slf4j
 public abstract class BaseLlmClient {
+
+    private final Executor healthCheckExecutor;
 
     /** 上次健康检查时间戳 */
     private volatile long lastHealthCheckTime = 0;
@@ -23,7 +27,15 @@ public abstract class BaseLlmClient {
     private static final long HEALTH_CHECK_TTL_MS = 30_000;
 
     /** 是否正在进行健康检查 (防止并发重复检查) */
-    private volatile boolean healthCheckInProgress = false;
+    private final AtomicBoolean healthCheckInProgress = new AtomicBoolean(false);
+
+    protected BaseLlmClient() {
+        this(Runnable::run);
+    }
+
+    protected BaseLlmClient(Executor healthCheckExecutor) {
+        this.healthCheckExecutor = healthCheckExecutor;
+    }
 
     /**
      * 同步对话
@@ -90,13 +102,13 @@ public abstract class BaseLlmClient {
     public void refreshHealthAsync(Runnable onComplete) {
         long now = System.currentTimeMillis();
         // 缓存未过期或正在检查中，跳过
-        if (now - lastHealthCheckTime < HEALTH_CHECK_TTL_MS || healthCheckInProgress) {
+        if (now - lastHealthCheckTime < HEALTH_CHECK_TTL_MS
+                || !healthCheckInProgress.compareAndSet(false, true)) {
             if (onComplete != null) {
                 onComplete.run(); // 仍然回调，让调用者知道当前状态可用
             }
             return;
         }
-        healthCheckInProgress = true;
         CompletableFuture.runAsync(() -> {
             try {
                 boolean result = doHealthCheck();
@@ -106,7 +118,7 @@ public abstract class BaseLlmClient {
             } catch (Exception e) {
                 log.warn("Async health check failed for provider={}: {}", getProviderName(), e.getMessage());
             } finally {
-                healthCheckInProgress = false;
+                healthCheckInProgress.set(false);
                 if (onComplete != null) {
                     try {
                         onComplete.run();
@@ -115,7 +127,7 @@ public abstract class BaseLlmClient {
                     }
                 }
             }
-        });
+        }, healthCheckExecutor);
     }
 
     /**

@@ -9,10 +9,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.*;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestTemplate;
 
+import java.net.http.HttpClient;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,8 +52,8 @@ public class WebSearchTool implements ToolExecutor {
             "(?<!\\d)\\d{1,2}\\s*(?:[-:：]|比)\\s*\\d{1,2}(?!\\d)");
 
     @Autowired
-    public WebSearchTool(WebSearchConfig config) {
-        this(config, createRestTemplate(config));
+    public WebSearchTool(WebSearchConfig config, HttpClient outboundHttpClient) {
+        this(config, createRestTemplate(config, outboundHttpClient));
     }
 
     WebSearchTool(WebSearchConfig config, RestTemplate restTemplate) {
@@ -61,13 +62,12 @@ public class WebSearchTool implements ToolExecutor {
         this.objectMapper = new ObjectMapper();
     }
 
-    private static RestTemplate createRestTemplate(WebSearchConfig config) {
+    private static RestTemplate createRestTemplate(WebSearchConfig config, HttpClient outboundHttpClient) {
         RestTemplate restTemplate = new RestTemplate();
         // 必须显式设置连接/读取超时：RestTemplate 默认无限等待，
         // 外部搜索 API 无响应时会导致整个工具编排挂起、前端长时间无反馈
         int timeoutMs = config.getTimeout() > 0 ? config.getTimeout() : 6000;
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(timeoutMs);
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(outboundHttpClient);
         factory.setReadTimeout(timeoutMs);
         restTemplate.setRequestFactory(factory);
         return restTemplate;

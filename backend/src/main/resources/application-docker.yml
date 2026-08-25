@@ -26,11 +26,11 @@ spring:
 
   ai:
     openai:
-      api-key: ${DEEPSEEK_API_KEY:sk-your-deepseek-api-key}
-      base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
+      api-key: ${LLM_API_KEY:sk-not-configured}
+      base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
       chat:
         options:
-          model: ${DEEPSEEK_MODEL:deepseek-chat}
+          model: ${LLM_MODEL:gpt-4o}
           temperature: 0.7
           max-tokens: 4096
       # Keep embeddings independent from the OpenAI-compatible chat endpoint.
@@ -52,12 +52,9 @@ myagent:
       access-token-expiration: 3600000
       refresh-token-expiration: 604800000
   llm:
-    default-provider: ${LLM_DEFAULT_PROVIDER:deepseek}
-    providers:
-      deepseek:
-        api-key: ${DEEPSEEK_API_KEY:sk-your-deepseek-api-key}
-        base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-        model: ${DEEPSEEK_MODEL:deepseek-chat}
+    api-key: ${LLM_API_KEY:sk-not-configured}
+    base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
+    model: ${LLM_MODEL:gpt-4o}
 
   # RAG
   rag:
@@ -69,6 +66,7 @@ myagent:
       dimension: ${EMBEDDING_DIMENSIONS:1536}
       batch-size: ${RAG_EMBEDDING_BATCH_SIZE:10}
     chunk:
+      strategy: ${RAG_CHUNK_STRATEGY:recursive}
       default-size: 500
       default-overlap: 50
       max-size: 4096
@@ -76,6 +74,29 @@ myagent:
       default-top-k: 5
       max-top-k: 20
       similarity-threshold: ${RAG_SIMILARITY_THRESHOLD:0.7}
+      rerank:
+        enabled: ${RAG_RERANK_ENABLED:false}
+        base-url: ${RAG_RERANK_BASE_URL:}
+        api-key: ${RAG_RERANK_API_KEY:}
+        model: ${RAG_RERANK_MODEL:BAAI/bge-reranker-v2-m3}
+        path: /v1/rerank
+        candidate-k: 20
+        max-document-chars: 1024
+        timeout-ms: 10000
+      time-decay:
+        enabled: ${RAG_TIME_DECAY_ENABLED:false}
+        half-life-days: 365
+        max-boost: 0.1
+    query:
+      rewrite-enabled: ${RAG_QUERY_REWRITE_ENABLED:false}
+      decompose-enabled: ${RAG_QUERY_DECOMPOSE_ENABLED:false}
+      model: ${RAG_QUERY_MODEL:}
+      timeout-ms: 30000
+    generation:
+      relevance-check:
+        enabled: ${RAG_RELEVANCE_CHECK_ENABLED:false}
+        max-candidates: 5
+        model: ${RAG_RELEVANCE_CHECK_MODEL:}
     qdrant:
       url: ${RAG_QDRANT_URL:http://qdrant:6333}
       collection-name: ${RAG_QDRANT_COLLECTION:rag_chunks}

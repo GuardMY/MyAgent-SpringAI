@@ -1,6 +1,5 @@
 package com.myagent.core.llm;
 
-import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
@@ -20,29 +19,9 @@ public class HealthCheckScheduler {
     private final ApplicationEventPublisher eventPublisher;
 
     /**
-     * 应用启动 3 秒后执行首次健康检查，预热缓存
+     * 应用启动 3 秒后执行首次检查，之后每 25 秒后台刷新一次。
      */
-    @PostConstruct
-    public void warmUp() {
-        new Thread(() -> {
-            try {
-                Thread.sleep(3000); // 等待应用完全启动
-                log.info("Starting health check warm-up...");
-                llmClientFactory.getAllClients().forEach((name, client) -> {
-                    log.info("Pre-warming health status: provider={}, model={}", name, client.getModelName());
-                    refreshWithEvent(client);
-                });
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }, "health-warmup").start();
-    }
-
-    /**
-     * 每 25 秒后台刷新一次所有提供商的健康状态
-     * (缓存 TTL 为 30 秒，提前 5 秒刷新确保缓存永不过期)
-     */
-    @Scheduled(fixedDelay = 25_000, initialDelay = 35_000)
+    @Scheduled(fixedDelay = 25_000, initialDelay = 3_000)
     public void refreshHealthStatus() {
         log.debug("Scheduled health check refresh triggered");
         llmClientFactory.getAllClients().forEach((name, client) -> {

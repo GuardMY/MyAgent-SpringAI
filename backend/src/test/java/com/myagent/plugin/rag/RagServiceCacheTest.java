@@ -4,6 +4,7 @@ import com.myagent.config.CacheConfig;
 import com.myagent.config.RagConfig;
 import com.myagent.dao.mapper.KnowledgeChunkMapper;
 import com.myagent.dao.mapper.KnowledgeDocumentMapper;
+import com.myagent.plugin.rag.impl.ScoreReranker;
 import org.junit.jupiter.api.Test;
 import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 
@@ -32,7 +33,8 @@ class RagServiceCacheTest {
 
         RagService service = new RagService(mock(TextChunker.class), new RagConfig(),
                 mock(KnowledgeDocumentMapper.class), mock(KnowledgeChunkMapper.class),
-                List.of(vectorStore), List.of(embeddingService));
+                mock(DocumentCleaner.class), List.of(vectorStore), List.of(embeddingService),
+                List.of(new ScoreReranker()));
         service.setCacheManager(new ConcurrentMapCacheManager(CacheConfig.RAG_SEARCH));
         RagCacheVersionService versions = new RagCacheVersionService();
         service.setCacheVersionService(versions);

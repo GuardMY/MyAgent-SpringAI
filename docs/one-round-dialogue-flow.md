@@ -228,15 +228,21 @@ POST /v1/chat/completions
 
 上面的例子调用 `kb_search`，实际 RAG 链路如下：
 
-1. [KbSearchTool.execute](../backend/src/main/java/com/myagent/plugin/tool/impl/KbSearchTool.java#L31) 读取 `query/topK/mode/keyword`，`validate` 保证 query 非空。
+1. [KbSearchTool.execute](../backend/src/main/java/com/myagent/plugin/tool/impl/KbSearchTool.java#L31) 读取 `query/topK/mode/keyword/filters`，`validate` 保证 query 非空；
+   若开启查询侧优化，先用 [QueryPreprocessor](../backend/src/main/java/com/myagent/plugin/rag/QueryPreprocessor.java) 做 LLM 改写/拆解，
+   多子查询结果经 [RrfFusion](../backend/src/main/java/com/myagent/plugin/rag/RrfFusion.java) 融合。
 2. [RagService.search](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L153)（或 [hybridSearch](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L214)）：
    - 检查 EmbeddingService / VectorStore 是否就绪；
    - 通过 [resolveSimilarityThreshold](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L242) 取默认相似度阈值（0.7）；
    - [cachedSearch](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L273) 先查 Redis `ragSearch` 缓存（1 分钟），缓存键包含语料版本、向量库、模型、用户作用域、query hash、阈值；
    - [SpringAiEmbeddingService.embed](../backend/src/main/java/com/myagent/plugin/rag/impl/SpringAiEmbeddingService.java#L72) 把查询文本转成 1536 维向量，`embeddingQuery` 缓存 30 分钟；
-   - [QdrantVectorStore.search](../backend/src/main/java/com/myagent/plugin/rag/impl/QdrantVectorStore.java#L90) 调用 `/collections/rag_chunks/points/search`，按余弦相似度过滤阈值；
-   - 混合检索时用 `0.75 × 向量分 + 0.25 × 关键词分` 融合排序（[QdrantVectorStore.hybridSearch](../backend/src/main/java/com/myagent/plugin/rag/impl/QdrantVectorStore.java#L124)）。
-3. [RagService.formatResults](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L425) 把结果格式化成注入 LLM 的上下文文本。
+   - [QdrantVectorStore.search](../backend/src/main/java/com/myagent/plugin/rag/impl/QdrantVectorStore.java#L90) 调用 `/collections/rag_chunks/points/search`，按余弦相似度过滤阈值并召回 Top-N 候选（默认 20）；
+   - 混合检索时用 `0.75 × 向量分 + 0.25 × 关键词分` 融合排序（[QdrantVectorStore.hybridSearch](../backend/src/main/java/com/myagent/plugin/rag/impl/QdrantVectorStore.java#L124)）；
+   - [postProcess](../backend/src/main/java/com/myagent/plugin/rag/RagService.java) 对候选执行：元数据过滤（时间范围/版本/权限）→ reranker 精细重排（HTTP cross-encoder 或本地打分兜底）→ 文档时效加权 → CRAG 相关性校验（[RelevanceValidator](../backend/src/main/java/com/myagent/plugin/rag/RelevanceValidator.java)，默认关闭）→ 截取 Top-K；
+   - [RagTraceLogger](../backend/src/main/java/com/myagent/plugin/rag/RagTraceLogger.java) 输出一行 `RAG_TRACE` JSON，记录 query、chunk_id、检索/重排分数与来源文档。
+3. [RagService.formatResults](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L425) 去重、按句子边界截断后，把结果格式化成带引用溯源（文档名·章节/页码）与强约束指令的上下文文本。
+4. 最终回答轮结束后，用过 `kb_search` 的请求由 [AgentService](../backend/src/main/java/com/myagent/service/AgentService.java) 输出
+   `RAG_ANSWER_TRACE`，把最终答案与前面的检索溯源关联，形成完整链路日志。
 
 实际工具输入/输出：
 
@@ -250,13 +256,19 @@ POST /v1/chat/completions
 }
 
 工具结果:
-## 相关文档片段
+## 参考资料
 
-**片段1** (相关度: 0.87) [KB:1 Doc:3]
+[1] 《员工手册》·年假制度（相关度 0.91）
 > 员工累计工作满1年不满10年的，年休假5天；满10年不满20年的，年休假10天……
 
-**片段2** (相关度: 0.81) [KB:1 Doc:7]
+[2] 《考勤管理规定》·年假顺延（相关度 0.85）
 > 当年未休完的年假可顺延至次年3月底前使用……
+
+回答约束：
+1. 严格仅使用上述参考资料回答用户问题；
+2. 参考资料没有的内容，直接回复“知识库未查询到相关信息”，禁止编造；
+3. 输出末尾标注引用来源编号，例如【1】；
+4. 不要使用知识库之外的内部知识作答。
 ```
 
 如果这一轮触发的是“上传文档/索引”而不是“检索”，则走 [RagService.indexDocument](../backend/src/main/java/com/myagent/plugin/rag/RagService.java#L98)：分块（默认 500 字符、重叠 50）→ `embedBatch` → 写入向量库 → 提升语料版本使旧检索缓存失效。

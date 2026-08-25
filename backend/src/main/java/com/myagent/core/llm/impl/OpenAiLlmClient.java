@@ -9,7 +9,7 @@ import com.myagent.core.llm.LlmResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestClient;
 import reactor.core.publisher.Flux;
@@ -18,6 +18,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,6 +27,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -40,14 +42,16 @@ public class OpenAiLlmClient extends BaseLlmClient {
     public static final String TOOL_CALLS_PREFIX = "[TOOL_CALLS]";
 
 
-    private final LlmConfig.ProviderConfig config;
+    private final LlmConfig config;
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final URI completionsUri;
     /** 仅官方 OpenAI 端点才透传 prompt_cache_key/breakpoint，避免兼容服务报错 */
     private final boolean promptCacheSupported;
 
-    public OpenAiLlmClient(LlmConfig.ProviderConfig config, RestClient.Builder restClientBuilder) {
+    public OpenAiLlmClient(LlmConfig config, RestClient.Builder restClientBuilder,
+                           HttpClient outboundHttpClient, Executor healthCheckExecutor) {
+        super(healthCheckExecutor);
         this.config = config;
         this.objectMapper = new ObjectMapper();
         String configuredBaseUrl = config != null ? config.getBaseUrl() : "https://api.openai.com";
@@ -62,8 +66,7 @@ public class OpenAiLlmClient extends BaseLlmClient {
         String apiKey = config != null ? config.getApiKey() : "";
         // 显式连接/读取超时：避免 LLM API 无响应时请求无限挂起（流式读取不受 readTimeout 影响，
         // 因为每次 read 都有数据到达；首 token 延迟上限由 readTimeout 控制）
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(15_000);
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(outboundHttpClient);
         requestFactory.setReadTimeout(120_000);
         this.restClient = restClientBuilder
                 .requestFactory(requestFactory)

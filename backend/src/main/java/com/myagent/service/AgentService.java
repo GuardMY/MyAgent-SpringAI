@@ -113,6 +113,7 @@ public class AgentService {
             totalTokens = toolResult.getTotalTokens();
             cachedTokens = toolResult.getCachedTokens();
             cacheWriteTokens = toolResult.getCacheWriteTokens();
+            traceRagFinalAnswer(sessionId, toolCallInfos, content);
 
             // 记录工具调用详情
             if (toolResult.getToolCallRecords() != null) {
@@ -268,6 +269,9 @@ public class AgentService {
                         if (!full.isEmpty()) {
                             memoryManager.saveMessage(sessionId, "assistant", full);
                             log.debug("Memory saved for session={}, length={}", sessionId, full.length());
+                            // 工具模式流式回答同样埋点最终答案，便于 RAG badcase 复盘
+                            log.info("RAG_ANSWER_TRACE session={} streamToolMode=true content={}",
+                                    sessionId, full);
                         }
                     });
             log.info("Using true LLM streaming for session={}", sessionId);
@@ -339,6 +343,21 @@ public class AgentService {
             return null;
         }
         return value;
+    }
+
+    /** 同步链路：只有当本请求确实用过 kb_search 时才记录最终答案，关联 RAG 溯源。 */
+    private void traceRagFinalAnswer(String sessionId,
+                                     List<ChatResponse.ToolCallInfo> toolCallInfos,
+                                     String content) {
+        if (content == null || content.isBlank()) {
+            return;
+        }
+        boolean usedKbSearch = toolCallInfos != null && toolCallInfos.stream()
+                .anyMatch(info -> "kb_search".equals(info.getToolName()));
+        if (usedKbSearch) {
+            log.info("RAG_ANSWER_TRACE session={} kbSearchUsed=true content={}",
+                    sessionId, content);
+        }
     }
 
     private Integer metadataInteger(Map<String, Object> metadata, String key) {

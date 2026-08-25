@@ -11,11 +11,12 @@ import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -47,10 +48,11 @@ public class SpringAiEmbeddingService implements EmbeddingService {
     @Autowired
     public SpringAiEmbeddingService(
             RagConfig ragConfig,
-            @Value("${spring.ai.openai.embedding.api-key:${DEEPSEEK_API_KEY:}}") String apiKey,
+            @Value("${spring.ai.openai.embedding.api-key:${LLM_API_KEY:}}") String apiKey,
             @Value("${spring.ai.openai.embedding.base-url:https://api.openai.com}") String baseUrl,
-            @Value("${spring.ai.openai.embedding.embeddings-path:/v1/embeddings}") String embeddingsPath) {
-        this(ragConfig, createRestClient(apiKey), buildEndpoint(baseUrl, embeddingsPath));
+            @Value("${spring.ai.openai.embedding.embeddings-path:/v1/embeddings}") String embeddingsPath,
+            HttpClient outboundHttpClient) {
+        this(ragConfig, createRestClient(apiKey, outboundHttpClient), buildEndpoint(baseUrl, embeddingsPath));
     }
 
     SpringAiEmbeddingService(RagConfig ragConfig, RestClient restClient, URI embeddingEndpoint) {
@@ -271,9 +273,8 @@ public class SpringAiEmbeddingService implements EmbeddingService {
         return ragConfig.getEmbedding().getModel();
     }
 
-    private static RestClient createRestClient(String apiKey) {
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(Duration.ofSeconds(10));
+    private static RestClient createRestClient(String apiKey, HttpClient outboundHttpClient) {
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(outboundHttpClient);
         requestFactory.setReadTimeout(Duration.ofSeconds(60));
 
         return RestClient.builder()

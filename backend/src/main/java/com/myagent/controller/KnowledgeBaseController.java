@@ -46,6 +46,9 @@ public class KnowledgeBaseController {
         kb.setDescription(dto.getDescription());
         if (dto.getChunkSize() != null) kb.setChunkSize(dto.getChunkSize());
         if (dto.getChunkOverlap() != null) kb.setChunkOverlap(dto.getChunkOverlap());
+        if (dto.getChunkStrategy() != null && !dto.getChunkStrategy().isBlank()) {
+            kb.setChunkStrategy(dto.getChunkStrategy());
+        }
 
         kb = kbService.createKnowledgeBase(kb);
         return ApiResponse.success(kbToMap(kb));
@@ -83,6 +86,9 @@ public class KnowledgeBaseController {
         if (dto.getDescription() != null) update.setDescription(dto.getDescription());
         if (dto.getChunkSize() != null) update.setChunkSize(dto.getChunkSize());
         if (dto.getChunkOverlap() != null) update.setChunkOverlap(dto.getChunkOverlap());
+        if (dto.getChunkStrategy() != null && !dto.getChunkStrategy().isBlank()) {
+            update.setChunkStrategy(dto.getChunkStrategy());
+        }
 
         KnowledgeBase kb = kbService.updateKnowledgeBase(id, update);
         return ApiResponse.success(kbToMap(kb));
@@ -201,13 +207,19 @@ public class KnowledgeBaseController {
         int topK = body.containsKey("topK") ? ((Number) body.get("topK")).intValue() : 5;
         String keyword = (String) body.get("keyword");
         Double requestedThreshold = readSimilarityThreshold(body);
+        Map<String, String> metadataFilter = readMetadataFilter(body);
         double appliedThreshold = ragService.resolveSimilarityThreshold(requestedThreshold);
 
         List<VectorStore.SearchResult> results;
         if (keyword != null && !keyword.isBlank()) {
-            results = ragService.hybridSearch(kbId, query, keyword, topK, requestedThreshold);
+            results = metadataFilter == null
+                    ? ragService.hybridSearch(kbId, query, keyword, topK, requestedThreshold)
+                    : ragService.hybridSearch(kbId, query, keyword, topK, requestedThreshold,
+                            metadataFilter);
         } else {
-            results = ragService.searchByKb(kbId, query, topK, requestedThreshold);
+            results = metadataFilter == null
+                    ? ragService.searchByKb(kbId, query, topK, requestedThreshold)
+                    : ragService.searchByKb(kbId, query, topK, requestedThreshold, metadataFilter);
         }
 
         String formattedContext = ragService.formatResults(results);
@@ -218,6 +230,7 @@ public class KnowledgeBaseController {
         response.put("topK", topK);
         response.put("appliedSimilarityThreshold", appliedThreshold);
         response.put("thresholdSource", requestedThreshold == null ? "default" : "custom");
+        response.put("metadataFilter", metadataFilter != null ? metadataFilter : Map.of());
         response.put("results", results);
         response.put("resultCount", results.size());
         response.put("formattedContext", formattedContext);
@@ -237,6 +250,21 @@ public class KnowledgeBaseController {
         throw new IllegalArgumentException("similarityThreshold 必须是数字");
     }
 
+    @SuppressWarnings("unchecked")
+    private Map<String, String> readMetadataFilter(Map<String, Object> body) {
+        Object raw = body.get("metadataFilter");
+        if (!(raw instanceof Map<?, ?> map)) {
+            return null;
+        }
+        Map<String, String> filter = new LinkedHashMap<>();
+        map.forEach((key, value) -> {
+            if (key != null && value != null) {
+                filter.put(String.valueOf(key), String.valueOf(value));
+            }
+        });
+        return filter.isEmpty() ? null : filter;
+    }
+
     static Map<String, Object> kbToMap(KnowledgeBase kb) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", kb.getId());
@@ -245,6 +273,7 @@ public class KnowledgeBaseController {
         m.put("embeddingModel", kb.getEmbeddingModel());
         m.put("chunkSize", kb.getChunkSize());
         m.put("chunkOverlap", kb.getChunkOverlap());
+        m.put("chunkStrategy", kb.getChunkStrategy());
         m.put("docCount", kb.getDocCount());
         m.put("chunkCount", kb.getChunkCount());
         m.put("createTime", kb.getCreateTime() != null ? kb.getCreateTime().toString() : null);

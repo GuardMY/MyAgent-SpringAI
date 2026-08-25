@@ -60,8 +60,7 @@ public class SecurityConfig {
                                 "/api/config/**",
                                 "/api/tools/**",
                                 "/api/knowledge-base/**",
-                                "/api/rag/**",
-                                "/api/agent/config").hasRole("ADMIN")
+                                "/api/rag/**").hasRole("ADMIN")
                         .requestMatchers("/api/auth/me", "/api/auth/logout").authenticated()
                         .requestMatchers("/api/**").authenticated()
                         // Frontend assets and non-API routes are served by the

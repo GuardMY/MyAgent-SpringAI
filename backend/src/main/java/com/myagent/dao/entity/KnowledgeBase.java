@@ -25,6 +25,9 @@ public class KnowledgeBase {
 
     private Integer chunkOverlap;
 
+    /** 分块策略: recursive | fixed | markdown | sentence | paragraph | faq */
+    private String chunkStrategy;
+
     private Integer docCount;
 
     private Integer chunkCount;

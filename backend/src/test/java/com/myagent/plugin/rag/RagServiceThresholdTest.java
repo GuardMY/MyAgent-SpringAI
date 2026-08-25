@@ -3,6 +3,7 @@ package com.myagent.plugin.rag;
 import com.myagent.config.RagConfig;
 import com.myagent.dao.mapper.KnowledgeChunkMapper;
 import com.myagent.dao.mapper.KnowledgeDocumentMapper;
+import com.myagent.plugin.rag.impl.ScoreReranker;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -66,12 +67,14 @@ class RagServiceThresholdTest {
                                   VectorStore vectorStore) {
         return new RagService(mock(TextChunker.class), config,
                 mock(KnowledgeDocumentMapper.class), mock(KnowledgeChunkMapper.class),
-                List.of(vectorStore), List.of(embeddingService));
+                mock(DocumentCleaner.class), List.of(vectorStore), List.of(embeddingService),
+                List.of(new ScoreReranker()));
     }
 
     private RagConfig ragConfig(double threshold) {
         RagConfig config = new RagConfig();
         config.getRetrieval().setSimilarityThreshold(threshold);
+        config.getRetrieval().getRerank().setCandidateK(5);
         return config;
     }
 }
