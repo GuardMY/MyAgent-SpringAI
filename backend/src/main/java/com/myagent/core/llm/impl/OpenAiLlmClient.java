@@ -81,13 +81,22 @@ public class OpenAiLlmClient extends BaseLlmClient {
         Map<String, Object> requestBody = null;
         try {
             requestBody = buildRequestBody(param, false);
+            long startedAt = System.currentTimeMillis();
+            log.info("LLM request start: mode=sync, model={}, input={}",
+                    requestBody.get("model"), toJsonSafe(requestBody));
             String responseBody = restClient.post()
                     .uri(completionsUri)
                     .body(requestBody)
                     .exchange((request, response) -> requireSuccessfulResponse(response));
-            return parseResponse(responseBody);
+            LlmResponse response = parseResponse(responseBody);
+            log.info("LLM response end: mode=sync, model={}, durationMs={}, output={}, usage={}",
+                    response.getModel() != null ? response.getModel() : requestBody.get("model"),
+                    System.currentTimeMillis() - startedAt,
+                    responseBody,
+                    response.getTokenUsage());
+            return response;
         } catch (Exception e) {
-            log.error("OpenAI sync chat error, request={}", toJsonSafe(requestBody), e);
+            log.error("LLM response error: mode=sync, request={}", toJsonSafe(requestBody), e);
             return LlmResponse.error(e.getMessage());
         }
     }
@@ -100,11 +109,16 @@ public class OpenAiLlmClient extends BaseLlmClient {
     @Override
     public Flux<String> chatStream(LlmParam param, Consumer<LlmResponse.TokenUsage> usageSink) {
         return Flux.create(sink -> {
+            long startedAt = System.currentTimeMillis();
+            StringBuilder streamedOutput = new StringBuilder();
+            StringBuilder streamedToolCalls = new StringBuilder();
+            AtomicLong lastPromptTokens = new AtomicLong();
+            AtomicLong lastCompletionTokens = new AtomicLong();
+            AtomicLong lastTotalTokens = new AtomicLong();
             try {
                 Map<String, Object> requestBody = buildRequestBody(param, true);
-                log.info("OpenAI stream request: model={}, messages count={}",
-                        requestBody.get("model"),
-                        ((List<?>) requestBody.get("messages")).size());
+                log.info("LLM request start: mode=stream, model={}, input={}",
+                        requestBody.get("model"), toJsonSafe(requestBody));
 
                 restClient.post()
                         .uri(completionsUri)
@@ -152,10 +166,12 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                                     // DeepSeek-R1 等推理模型可能有 reasoning_content
                                                     String reasoning = (String) delta.get("reasoning_content");
                                                     if (reasoning != null && !reasoning.isEmpty()) {
+                                                        streamedOutput.append("[思考] ").append(reasoning);
                                                         // 推理内容用特殊前缀标记，前端可选择展示
                                                         sink.next("[思考] " + reasoning);
                                                     }
                                                     if (content != null && !content.isEmpty()) {
+                                                        streamedOutput.append(content);
                                                         sink.next(content);
                                                     }
                                                     // tool_calls 增量累积 (OpenAI 兼容: id/name/arguments 分片到达)
@@ -196,7 +212,11 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                             // 流式末块通常携带 usage（OpenAI 需 stream_options.include_usage）
                                             Map<String, Object> usage = (Map<String, Object>) chunk.get("usage");
                                             if (usage != null && !usage.isEmpty() && usageSink != null) {
-                                                usageSink.accept(parseStreamUsage(usage));
+                                                LlmResponse.TokenUsage parsedUsage = parseStreamUsage(usage);
+                                                lastPromptTokens.set(parsedUsage.getPromptTokens());
+                                                lastCompletionTokens.set(parsedUsage.getCompletionTokens());
+                                                lastTotalTokens.set(parsedUsage.getTotalTokens());
+                                                usageSink.accept(parsedUsage);
                                             }
                                         } catch (Exception e) {
                                             log.debug("Skip unparseable SSE chunk: {}",
@@ -217,17 +237,25 @@ public class OpenAiLlmClient extends BaseLlmClient {
                                         call.put("function", fn);
                                         toolCalls.add(call);
                                     }
-                                    sink.next(TOOL_CALLS_PREFIX + objectMapper.writeValueAsString(toolCalls));
+                                    String toolCallsJson = objectMapper.writeValueAsString(toolCalls);
+                                    streamedToolCalls.append(toolCallsJson);
+                                    sink.next(TOOL_CALLS_PREFIX + toolCallsJson);
                                 }
+                                log.info("LLM response end: mode=stream, model={}, durationMs={}, output={}, toolCalls={}, usage={}",
+                                        requestBody.get("model"), System.currentTimeMillis() - startedAt,
+                                        streamedOutput, streamedToolCalls,
+                                        "{promptTokens=" + lastPromptTokens.get()
+                                                + ", completionTokens=" + lastCompletionTokens.get()
+                                                + ", totalTokens=" + lastTotalTokens.get() + "}");
                             } catch (Exception e) {
-                                log.error("Error reading OpenAI SSE stream", e);
+                                log.error("LLM response error: mode=stream, partialOutput={}", streamedOutput, e);
                                 sink.error(e);
                             }
                             sink.complete();
                             return null;
                         });
             } catch (Exception e) {
-                log.error("OpenAI stream chat error", e);
+                log.error("LLM response error: mode=stream, partialOutput={}", streamedOutput, e);
                 sink.error(e);
             }
         });

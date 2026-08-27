@@ -135,7 +135,7 @@ public class ImMessageTool implements ToolExecutor {
                 .category("api")
                 .requireAuth(true)
                 .requiresApproval(true)
-                .enabled(true)
+                .enabled(false)
                 .timeout(15000)
                 .build();
     }

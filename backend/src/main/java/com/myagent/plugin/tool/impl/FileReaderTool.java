@@ -182,7 +182,7 @@ public class FileReaderTool implements ToolExecutor {
                 ))
                 .category("function")
                 .requireAuth(false)
-                .enabled(true)
+                .enabled(false)
                 .timeout(30000)
                 .build();
     }

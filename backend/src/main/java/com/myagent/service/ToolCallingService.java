@@ -72,6 +72,20 @@ public class ToolCallingService {
             4. 不要复述工具调用过程、内部标记或本段指令。
             """;
 
+    private static final int MAX_ROUTED_TOOLS = 3;
+    private static final int TOOL_SUMMARY_DESCRIPTION_MAX_CHARS = 160;
+    private static final String TOOL_RESULT_LOOKUP = "tool_result_lookup";
+    private static final String TOOL_ROUTER_INSTRUCTIONS = """
+
+            你是工具路由器。根据用户当前消息，从下面的工具摘要中选择回答该问题确有必要的工具。
+            普通问候、解释、写作和不需要外部数据或执行能力的问题不要选择工具。
+            最多选择 3 个工具，只能使用摘要中给出的工具名。
+            只输出 JSON，不要 Markdown 或其他文字：{"tools":["tool_name"]}。
+            不需要工具时输出：{"tools":[]}。
+
+            可用工具：
+            """;
+
     /**
      * 工具编排选项：缓存键 + 排除工具（子 Agent 用排除 run_subagent 防递归）
      */
@@ -79,6 +93,9 @@ public class ToolCallingService {
         public static ToolCallingOptions none() {
             return new ToolCallingOptions(null, java.util.Set.of());
         }
+    }
+
+    private record ToolRouting(List<ToolDefinition> tools, LlmResponse.TokenUsage usage) {
     }
 
     /**
@@ -167,28 +184,26 @@ public class ToolCallingService {
         boolean budgetExceeded = false;
         boolean timedOut = false;
 
-        // 构建工具列表 (OpenAI function calling 格式)，排除递归/敏感工具
-        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions(opts.excludedTools());
-
-        if (toolDefinitions.isEmpty()) {
-            return ToolCallingResult.builder()
-                    .finalContent("")
-                    .totalTokens(0)
-                    .toolCallRecords(List.of())
-                    .durationMs(System.currentTimeMillis() - start)
-                    .success(true)
-                    .build();
-        }
-
-        log.info("ToolCallingService: {} tools available for agent use",
-                toolDefinitions.size());
-
         // 构建消息列表 (可变的，每次迭代会追加工具结果)
         List<Map<String, String>> conversation = new ArrayList<>();
         if (history != null) {
             conversation.addAll(history);
         }
         conversation.add(Map.of("role", "user", "content", userMessage));
+
+        ToolRouting routing = routeTools(client, model, userMessage, enabledTools(opts.excludedTools()));
+        if (routing.usage() != null) {
+            totalTokens += routing.usage().getTotalTokens();
+            cachedTokens += routing.usage().getCachedTokens();
+            cacheWriteTokens += routing.usage().getCacheWriteTokens();
+        }
+        List<Map<String, Object>> toolDefinitions = toOpenAiToolFormats(routing.tools());
+        log.info("ToolCallingService: routed {} candidate tool(s)", toolDefinitions.size());
+
+        if (toolDefinitions.isEmpty()) {
+            return generateAnswerWithoutTools(client, model, systemPrompt, conversation, opts,
+                    totalTokens, cachedTokens, cacheWriteTokens, records, start);
+        }
 
         // ─── 工具调用循环 (对标 OpenAI/Claude 的实现) ──────────────
         int duplicateCount = 0;
@@ -522,33 +537,38 @@ public class ToolCallingService {
             ToolCallingOptions options,
             Consumer<LlmResponse.TokenUsage> usageSink) {
 
-        ToolCallingOptions opts = options == null ? ToolCallingOptions.none() : options;
-        Consumer<LlmResponse.TokenUsage> sink = usageSink == null ? usage -> { } : usageSink;
+        return Flux.defer(() -> {
+            ToolCallingOptions opts = options == null ? ToolCallingOptions.none() : options;
+            Consumer<LlmResponse.TokenUsage> sink = usageSink == null ? usage -> { } : usageSink;
 
-        List<Map<String, Object>> toolDefinitions = enabledToolDefinitions(opts.excludedTools());
-        if (toolDefinitions.isEmpty()) {
-            return Flux.just("抱歉，当前没有可用工具。");
-        }
-        log.info("ToolCallingService stream: {} tools available for agent use",
-                toolDefinitions.size());
+            List<Map<String, String>> conversation = new ArrayList<>();
+            if (history != null) {
+                conversation.addAll(history);
+            }
+            conversation.add(Map.of("role", "user", "content", userMessage));
 
-        // 构建消息列表 (可变的，每轮追加工具结果)
-        List<Map<String, String>> conversation = new ArrayList<>();
-        if (history != null) {
-            conversation.addAll(history);
-        }
-        conversation.add(Map.of("role", "user", "content", userMessage));
+            ToolRouting routing = routeTools(client, model, userMessage, enabledTools(opts.excludedTools()));
+            AtomicLong totalTokens = new AtomicLong();
+            if (routing.usage() != null) {
+                sink.accept(routing.usage());
+                totalTokens.addAndGet(routing.usage().getTotalTokens());
+            }
+            List<Map<String, Object>> toolDefinitions = toOpenAiToolFormats(routing.tools());
+            long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
+                    ? System.currentTimeMillis() + toolCallingConfig.getRequestTimeoutMs()
+                    : Long.MAX_VALUE;
+            Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
+            if (toolDefinitions.isEmpty()) {
+                return answerWithoutToolsFlux(client, model, systemPrompt, conversation, opts, deadline,
+                        totalTokens, sink);
+            }
 
-        long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
-                ? System.currentTimeMillis() + toolCallingConfig.getRequestTimeoutMs()
-                : Long.MAX_VALUE;
-        Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
-        AtomicLong totalTokens = new AtomicLong(0);
-        // 连续工具失败计数：失败过多时跳过工具直接回答，避免长时间无意义重试
-        AtomicInteger failedTools = new AtomicInteger(0);
-        return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
-                new AtomicInteger(0), new AtomicInteger(0), deadline, executedResults, totalTokens,
-                opts, sink);
+            log.info("ToolCallingService stream: routed {} candidate tool(s)", toolDefinitions.size());
+            AtomicInteger failedTools = new AtomicInteger(0);
+            return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
+                    new AtomicInteger(0), new AtomicInteger(0), deadline, executedResults, totalTokens,
+                    opts, sink);
+        });
     }
 
     /**
@@ -942,15 +962,89 @@ public class ToolCallingService {
         return answerFlux;
     }
 
-    /**
-     * 获取所有已启用且有执行器的工具定义（OpenAI function calling 格式）
-     */
-    private List<Map<String, Object>> enabledToolDefinitions(Set<String> excludedTools) {
+    /** 获取所有已启用且有执行器的工具定义。 */
+    private List<ToolDefinition> enabledTools(Set<String> excludedTools) {
         return toolRegistry.getAllTools().stream()
                 .filter(t -> toolRegistry.getExecutor(t.getName()) != null)
                 .filter(t -> excludedTools == null || !excludedTools.contains(t.getName()))
-                .map(this::toOpenAiToolFormat)
                 .collect(Collectors.toList());
+    }
+
+    private List<Map<String, Object>> toOpenAiToolFormats(List<ToolDefinition> tools) {
+        return tools.stream().map(this::toOpenAiToolFormat).collect(Collectors.toList());
+    }
+
+    private ToolRouting routeTools(BaseLlmClient client, String model, String userMessage,
+                                   List<ToolDefinition> availableTools) {
+        if (availableTools.isEmpty()) {
+            return new ToolRouting(List.of(), null);
+        }
+        String summaries = availableTools.stream()
+                .map(tool -> "- " + tool.getName() + ": "
+                        + abbreviate(tool.getDescription(), TOOL_SUMMARY_DESCRIPTION_MAX_CHARS))
+                .collect(Collectors.joining("\n"));
+        LlmParam param = LlmParam.builder()
+                .model(model != null && !model.isBlank() ? model : client.getModelName())
+                .systemPrompt(TOOL_ROUTER_INSTRUCTIONS + summaries)
+                .messages(List.of(Map.of("role", "user", "content", userMessage)))
+                .temperature(0.0)
+                .maxTokens(128)
+                .build();
+        LlmResponse response = client.chatSync(param);
+        if (!response.isSuccess()) {
+            log.warn("Tool router failed: {}", response.getErrorMessage());
+            return new ToolRouting(List.of(), response.getTokenUsage());
+        }
+        Set<String> selectedNames = parseRoutedToolNames(response.getContent());
+        boolean hasLookupTool = availableTools.stream().anyMatch(tool -> TOOL_RESULT_LOOKUP.equals(tool.getName()));
+        int primaryToolLimit = hasLookupTool ? MAX_ROUTED_TOOLS - 1 : MAX_ROUTED_TOOLS;
+        List<ToolDefinition> selected = availableTools.stream()
+                .filter(tool -> selectedNames.contains(tool.getName()))
+                .filter(tool -> !TOOL_RESULT_LOOKUP.equals(tool.getName()))
+                .limit(primaryToolLimit)
+                .collect(Collectors.toCollection(ArrayList::new));
+        if (!selected.isEmpty() && hasLookupTool) {
+            availableTools.stream()
+                    .filter(tool -> TOOL_RESULT_LOOKUP.equals(tool.getName()))
+                    .findFirst()
+                    .ifPresent(selected::add);
+        }
+        if (selected.isEmpty() && selectedNames.contains(TOOL_RESULT_LOOKUP)) {
+            availableTools.stream()
+                    .filter(tool -> TOOL_RESULT_LOOKUP.equals(tool.getName()))
+                    .findFirst()
+                    .ifPresent(selected::add);
+        }
+        return new ToolRouting(selected, response.getTokenUsage());
+    }
+
+    private Set<String> parseRoutedToolNames(String content) {
+        if (content == null || content.isBlank()) {
+            return Set.of();
+        }
+        try {
+            JsonNode tools = objectMapper.readTree(content).path("tools");
+            if (!tools.isArray()) {
+                return Set.of();
+            }
+            Set<String> names = new LinkedHashSet<>();
+            for (JsonNode tool : tools) {
+                if (tool.isTextual()) {
+                    names.add(tool.asText());
+                }
+            }
+            return names;
+        } catch (JsonProcessingException e) {
+            log.warn("Tool router returned invalid JSON");
+            return Set.of();
+        }
+    }
+
+    private String abbreviate(String text, int maxChars) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        return text.length() <= maxChars ? text : text.substring(0, maxChars) + "...";
     }
 
     private Map<String, Object> parseToolArguments(String argumentsJson) {
@@ -1030,9 +1124,7 @@ public class ToolCallingService {
         toolMsg.put("role", "tool");
         toolMsg.put("tool_call_id", toolCall.getId());
         toolMsg.put("name", toolCall.getName());
-        toolMsg.put("content", toolResult.success()
-                ? toolResult.content()
-                : "Error: " + toolResult.errorMessage());
+        toolMsg.put("content", formatToolResultForContext(toolCall.getName(), toolResult));
         if (toolResult.metadata() != null && toolResult.metadata().containsKey("resultId")) {
             toolMsg.put("result_id", String.valueOf(toolResult.metadata().get("resultId")));
         }
@@ -1063,6 +1155,15 @@ public class ToolCallingService {
         Map<String, Object> metadata = new LinkedHashMap<>(result.metadata());
         metadata.put("resultId", id);
         return ToolExecutor.ToolResult.ok(curated, result.durationMs(), metadata);
+    }
+
+    private String formatToolResultForContext(String toolName, ToolExecutor.ToolResult result) {
+        String content = result.success() ? result.content() : result.errorMessage();
+        String status = result.success() ? "success" : "error";
+        String resultId = result.metadata().get("resultId") instanceof String id
+                ? "\nresult_id: " + id : "";
+        return "tool: " + toolName + "\nstatus: " + status + resultId + "\nresult:\n"
+                + (content == null ? "" : content);
     }
 
     /**
@@ -1219,6 +1320,80 @@ public class ToolCallingService {
         return basePrompt.isEmpty()
                 ? FINAL_ANSWER_INSTRUCTIONS.trim()
                 : basePrompt + "\n\n" + FINAL_ANSWER_INSTRUCTIONS.trim();
+    }
+
+    private ToolCallingResult generateAnswerWithoutTools(BaseLlmClient client, String model, String systemPrompt,
+                                                         List<Map<String, String>> conversation,
+                                                         ToolCallingOptions options, long totalTokens,
+                                                         long cachedTokens, long cacheWriteTokens,
+                                                         List<ToolCallRecord> records, long start) {
+        LlmParam param = LlmParam.builder()
+                .model(model != null && !model.isBlank() ? model : client.getModelName())
+                .systemPrompt(systemPrompt)
+                .messages(new ArrayList<>(conversation))
+                .temperature(0.3)
+                .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                .cacheKey(options.cacheKey())
+                .cacheSystemBreakpoint(true)
+                .build();
+        LlmResponse response = client.chatSync(param);
+        if (response.getTokenUsage() != null) {
+            totalTokens += response.getTokenUsage().getTotalTokens();
+            cachedTokens += response.getTokenUsage().getCachedTokens();
+            cacheWriteTokens += response.getTokenUsage().getCacheWriteTokens();
+        }
+        return ToolCallingResult.builder()
+                .finalContent(response.isSuccess() && response.getContent() != null
+                        ? response.getContent() : "抱歉，模型服务暂时不可用，请稍后重试。")
+                .totalTokens(totalTokens)
+                .cachedTokens(cachedTokens)
+                .cacheWriteTokens(cacheWriteTokens)
+                .toolCallRecords(records)
+                .durationMs(System.currentTimeMillis() - start)
+                .success(response.isSuccess())
+                .errorMessage(response.getErrorMessage())
+                .build();
+    }
+
+    private Flux<String> answerWithoutToolsFlux(BaseLlmClient client, String model, String systemPrompt,
+                                                List<Map<String, String>> conversation,
+                                                ToolCallingOptions options, long deadline,
+                                                AtomicLong totalTokens,
+                                                Consumer<LlmResponse.TokenUsage> usageSink) {
+        if (isDeadlineExceeded(deadline)) {
+            return Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。");
+        }
+        LlmParam param = LlmParam.builder()
+                .model(model != null && !model.isBlank() ? model : client.getModelName())
+                .systemPrompt(systemPrompt)
+                .messages(new ArrayList<>(conversation))
+                .temperature(0.7)
+                .maxTokens(toolCallingConfig.getPerRoundMaxTokens())
+                .cacheKey(options.cacheKey())
+                .cacheSystemBreakpoint(true)
+                .build();
+        AtomicReference<LlmResponse.TokenUsage> lastUsage = new AtomicReference<>();
+        Flux<String> answerFlux = client.chatStream(param, usage -> {
+                    if (usageSink != null) {
+                        usageSink.accept(usage);
+                    }
+                    lastUsage.set(usage);
+                })
+                .doOnComplete(() -> {
+                    LlmResponse.TokenUsage usage = lastUsage.get();
+                    if (usage != null) {
+                        totalTokens.addAndGet(usage.getTotalTokens());
+                    }
+                });
+        if (toolCallingConfig.getRequestTimeoutMs() > 0) {
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                return Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。");
+            }
+            answerFlux = answerFlux.timeout(Duration.ofMillis(remaining),
+                    Flux.just("抱歉，请求处理超时，请稍后重试或简化问题。"));
+        }
+        return answerFlux;
     }
 
     private void appendToolResultMetadata(Map<String, Object> event,

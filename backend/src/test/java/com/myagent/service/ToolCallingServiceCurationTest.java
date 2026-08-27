@@ -60,7 +60,7 @@ class ToolCallingServiceCurationTest {
         assertThat(store.size()).isEqualTo(1);
 
         // 最终 LLM 请求中的 tool 消息只包含预览 + result_id，不再携带完整内容
-        LlmParam finalParam = client.params().get(1);
+        LlmParam finalParam = client.params().get(2);
         Map<String, String> toolMsg = finalParam.getMessages().stream()
                 .filter(m -> "tool".equals(m.get("role")))
                 .findFirst()
@@ -82,6 +82,10 @@ class ToolCallingServiceCurationTest {
         @Override
         public LlmResponse chatSync(LlmParam param) {
             params.add(param);
+            if (param.getSystemPrompt() != null && param.getSystemPrompt().contains("你是工具路由器")) {
+                return LlmResponse.builder().content("{\"tools\":[\"file_reader\"]}")
+                        .success(true).build();
+            }
             if (param.getTools() != null && !param.getTools().isEmpty() && !calledTool) {
                 calledTool = true;
                 return LlmResponse.builder()

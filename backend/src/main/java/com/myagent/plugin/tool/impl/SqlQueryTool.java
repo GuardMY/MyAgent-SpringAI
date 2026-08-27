@@ -233,7 +233,7 @@ public class SqlQueryTool implements ToolExecutor {
                 ))
                 .category("function")
                 .requireAuth(true)
-                .enabled(true)
+                .enabled(false)
                 .timeout(35000)
                 .build();
     }

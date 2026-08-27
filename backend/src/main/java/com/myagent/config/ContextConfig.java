@@ -33,10 +33,10 @@ public class ContextConfig {
     );
 
     /** 工具结果超过该字符数时不再整段进上下文，改为暂存并按需取回 */
-    private int toolResultMaxChars = 4000;
+    private int toolResultMaxChars = 1200;
 
     /** 大工具结果进入上下文时保留的前缀预览字符数 */
-    private int toolResultPreviewChars = 1500;
+    private int toolResultPreviewChars = 800;
 
     /** 工具调用对话（不含系统提示）的 Token 水位，超过后清理旧工具结果 */
     private int conversationTokenBudget = 32000;

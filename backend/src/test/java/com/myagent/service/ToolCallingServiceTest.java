@@ -28,6 +28,42 @@ import static org.mockito.Mockito.when;
 class ToolCallingServiceTest {
 
     @Test
+    void sendsOnlyRoutedToolSchemasAfterTheSummaryOnlyRouterRequest() {
+        ToolRegistry toolRegistry = mock(ToolRegistry.class);
+        ToolExecutor executor = mock(ToolExecutor.class);
+        ToolDefinition webSearch = ToolDefinition.builder()
+                .name("web_search")
+                .description("search the web")
+                .parametersSchema(Map.of("type", "object", "properties", Map.of("query", Map.of("type", "string"))))
+                .build();
+        ToolDefinition sendEmail = ToolDefinition.builder()
+                .name("send_email")
+                .description("send an email")
+                .parametersSchema(Map.of("type", "object", "properties", Map.of("to", Map.of("type", "string"))))
+                .build();
+        when(toolRegistry.getAllTools()).thenReturn(List.of(webSearch, sendEmail));
+        when(toolRegistry.getExecutor("web_search")).thenReturn(executor);
+        when(toolRegistry.getExecutor("send_email")).thenReturn(executor);
+
+        CandidateRoutingClient client = new CandidateRoutingClient();
+        ToolCallingService service = new ToolCallingService(
+                toolRegistry, new ObjectMapper(), new ContextConfig(),
+                new ToolCallingConfig(), new ToolResultStore());
+
+        ToolCallingService.ToolCallingResult result = service.executeWithTools(
+                client, "test-model", "base system prompt", "search today's news", List.of());
+
+        assertThat(result.getFinalContent()).isEqualTo("answer");
+        assertThat(client.params()).hasSize(2);
+        assertThat(client.params().get(0).getTools()).isNull();
+        assertThat(client.params().get(0).getSystemPrompt()).contains("web_search").contains("send_email");
+        assertThat(client.params().get(1).getTools()).hasSize(1);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> function = (Map<String, Object>) client.params().get(1).getTools().get(0).get("function");
+        assertThat(function).containsEntry("name", "web_search");
+    }
+
+    @Test
     void limitsToolExecutionsAndUsesEvidenceGroundedFinalPrompt() {
         ToolRegistry toolRegistry = mock(ToolRegistry.class);
         ToolExecutor executor = mock(ToolExecutor.class);
@@ -59,7 +95,7 @@ class ToolCallingServiceTest {
         assertThat(result.getTotalTokens()).isEqualTo(4);
         verify(toolRegistry, times(3)).executeTool(eq("web_search"), any());
 
-        LlmParam finalParam = client.params().get(3);
+        LlmParam finalParam = client.params().get(4);
         assertThat(finalParam.getTools()).isNull();
         assertThat(finalParam.getSystemPrompt())
                 .contains("现在进入最终回答阶段")
@@ -129,8 +165,8 @@ class ToolCallingServiceTest {
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getFinalContent()).isEqualTo("grounded final answer");
         verify(toolRegistry).executeTool(eq("web_search"), any());
-        assertThat(client.params()).hasSize(3);
-        LlmParam finalParam = client.params().get(2);
+        assertThat(client.params()).hasSize(4);
+        LlmParam finalParam = client.params().get(3);
         assertThat(finalParam.getTools()).isNull();
         assertThat(finalParam.getSystemPrompt())
                 .contains("现在进入最终回答阶段")
@@ -321,6 +357,15 @@ class ToolCallingServiceTest {
         verify(toolRegistry, org.mockito.Mockito.never()).executeTool(eq("send_email"), any());
     }
 
+    private static boolean isToolRouter(LlmParam param) {
+        return param.getSystemPrompt() != null && param.getSystemPrompt().contains("你是工具路由器");
+    }
+
+    private static LlmResponse toolRouterResponse(String toolName) {
+        return LlmResponse.builder().content("{\"tools\":[\"" + toolName + "\"]}")
+                .success(true).build();
+    }
+
     private static class ScriptedClient extends BaseLlmClient {
         private final List<LlmParam> params = new ArrayList<>();
         private final List<LlmParam> streamParams = new ArrayList<>();
@@ -329,6 +374,9 @@ class ToolCallingServiceTest {
         @Override
         public LlmResponse chatSync(LlmParam param) {
             params.add(param);
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
             if (param.getTools() != null && !param.getTools().isEmpty()) {
                 toolRound++;
                 return LlmResponse.builder()
@@ -382,6 +430,47 @@ class ToolCallingServiceTest {
         }
     }
 
+    private static class CandidateRoutingClient extends BaseLlmClient {
+        private final List<LlmParam> params = new ArrayList<>();
+
+        @Override
+        public LlmResponse chatSync(LlmParam param) {
+            params.add(param);
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
+            return LlmResponse.builder().content("answer").success(true).build();
+        }
+
+        @Override
+        public Flux<String> chatStream(LlmParam param) {
+            return Flux.just("answer");
+        }
+
+        @Override
+        protected boolean doHealthCheck() {
+            return true;
+        }
+
+        @Override
+        public void refreshConfig() {
+        }
+
+        @Override
+        public String getModelName() {
+            return "test-model";
+        }
+
+        @Override
+        public String getProviderName() {
+            return "test";
+        }
+
+        List<LlmParam> params() {
+            return params;
+        }
+    }
+
     private static class OneSearchThenTextClient extends BaseLlmClient {
         private final List<LlmParam> params = new ArrayList<>();
         private int toolRound;
@@ -389,6 +478,9 @@ class ToolCallingServiceTest {
         @Override
         public LlmResponse chatSync(LlmParam param) {
             params.add(param);
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
             if (param.getTools() != null && !param.getTools().isEmpty()) {
                 toolRound++;
                 if (toolRound == 1) {
@@ -444,6 +536,9 @@ class ToolCallingServiceTest {
     private static class OverBudgetBatchClient extends BaseLlmClient {
         @Override
         public LlmResponse chatSync(LlmParam param) {
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
             return LlmResponse.builder()
                     .toolCalls(List.of(
                             toolCall("call-1"), toolCall("call-2"),
@@ -490,6 +585,9 @@ class ToolCallingServiceTest {
 
         @Override
         public LlmResponse chatSync(LlmParam param) {
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
             if (param.getTools() != null && !param.getTools().isEmpty()) {
                 toolRound++;
                 return LlmResponse.builder()
@@ -538,6 +636,9 @@ class ToolCallingServiceTest {
 
         @Override
         public LlmResponse chatSync(LlmParam param) {
+            if (isToolRouter(param)) {
+                return toolRouterResponse("send_email");
+            }
             if (param.getTools() != null && !param.getTools().isEmpty() && !calledTool) {
                 calledTool = true;
                 return LlmResponse.builder()
@@ -583,6 +684,9 @@ class ToolCallingServiceTest {
     private static class BudgetExceededClient extends BaseLlmClient {
         @Override
         public LlmResponse chatSync(LlmParam param) {
+            if (isToolRouter(param)) {
+                return toolRouterResponse("web_search");
+            }
             return LlmResponse.builder()
                     .toolCalls(List.of(LlmResponse.ToolCall.builder()
                             .id("call-1")

@@ -129,9 +129,9 @@ myagent:
       - preserve-high-weight-memory
       - remove-low-weight-history
       - remove-duplicates
-    # 大工具结果 > 4000 字符时暂存，上下文只保留预览 + result_id
-    tool-result-max-chars: 4000
-    tool-result-preview-chars: 1500
+    # 大工具结果 > 1200 字符时暂存，上下文只保留预览 + result_id
+    tool-result-max-chars: 1200
+    tool-result-preview-chars: 800
     # 工具调用对话超过 32000 tokens 时清理最旧工具结果（保留最近 2 条）
     conversation-token-budget: 32000
     keep-last-tool-results: 2

@@ -95,6 +95,11 @@ public class ToolRegistry {
      * @return 执行结果
      */
     public ToolExecutor.ToolResult executeTool(String name, Map<String, Object> parameters) {
+        ToolDefinition definition = tools.get(name);
+        if (definition != null && !definition.isEnabled()) {
+            return ToolExecutor.ToolResult.fail("工具未启用: " + name, 0);
+        }
+
         ToolExecutor executor = executors.get(name);
         if (executor == null) {
             return ToolExecutor.ToolResult.fail("工具未注册: " + name, 0);
