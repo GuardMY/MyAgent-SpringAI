@@ -1,7 +1,6 @@
 import { ref, watch } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import {
-  sendMessage,
   streamMessage,
   getSessions,
   getSessionMessages,
@@ -191,74 +190,6 @@ export function useChat() {
         target.degraded = event.degraded
       }
       sharedToolStatus.value = ''
-    }
-  }
-
-  // 发送消息 (同步)
-  async function send() {
-    const content = inputMessage.value.trim()
-    if (!content || chatStore.loading) return
-
-    // 添加用户消息到列表
-    const userMsgId = Date.now()
-    chatStore.addMessage({
-      id: userMsgId,
-      sessionId: chatStore.currentSessionId || 0,
-      role: 'user',
-      content,
-      tokenCount: 0,
-      intentType: '',
-      createTime: new Date().toISOString(),
-    } as any)
-
-    inputMessage.value = ''
-    chatStore.setLoading(true)
-    chatStore.setIsStreaming(false)
-    streamingOutput.value = ''
-
-    try {
-      const res = await sendMessage({
-        sessionId: chatStore.currentSessionId,
-        message: content,
-        model: chatStore.selectedModel || undefined,
-        stream: false,
-      })
-
-      const data = res.data as ChatResponse
-
-      // 添加AI回复
-      chatStore.addMessage(buildAssistantMessage(
-        Date.now() + 1,
-        data.sessionId,
-        data.content || '',
-        data.intentType || '',
-        data.tokenUsage,
-        data.intentConfidence,
-        data.taskPlan,
-        data.toolCalls
-      ))
-
-      // Append first, then switch the session. ChatView deliberately ignores
-      // history reloads while loading, so this cannot overwrite the local turn.
-      if (data.sessionId && !chatStore.currentSessionId) {
-        const userMessage = chatStore.messages.find(message => message.id === userMsgId)
-        if (userMessage) userMessage.sessionId = data.sessionId
-        chatStore.setCurrentSession(data.sessionId)
-        void refreshSessions()
-      }
-
-    } catch (error: any) {
-      const errMsgId = Date.now() + 1
-      const sessionId = chatStore.currentSessionId || 0
-      const errorText = error?.name === 'AbortError'
-        ? '请求超时，请重试'
-        : '响应加载失败，请重新发送'
-
-      chatStore.addMessage(buildErrorMessage(errMsgId, sessionId, errorText))
-      chatStore.setMessageError(errMsgId, errorText, true)
-    } finally {
-      chatStore.setLoading(false)
-      chatStore.setIsStreaming(false)
     }
   }
 
@@ -596,15 +527,9 @@ export function useChat() {
     ElMessage.info('已中断生成')
   }
 
-  // 切换流式/同步模式
-  const streamMode = ref(true)
-
+  // 前端唯一入口：流式发送
   async function doSend() {
-    if (streamMode.value) {
-      await sendStream()
-    } else {
-      await send()
-    }
+    await sendStream()
   }
 
   // 加载历史消息
@@ -643,8 +568,6 @@ export function useChat() {
     hasContentStarted,
     toolLogs,
     toolStatus,
-    streamMode,
-    send,
     sendStream,
     doSend,
     loadMessages,

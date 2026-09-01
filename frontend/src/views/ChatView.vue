@@ -9,7 +9,7 @@ import ChatSidebar from '@/components/chat/ChatSidebar.vue'
 
 const route = useRoute()
 const chatStore = useChatStore()
-const { inputMessage, streamMode, doSend, loadMessages, retryMessage } = useChat()
+const { inputMessage, doSend, loadMessages, retryMessage } = useChat()
 
 function handleSend(message: string) {
   inputMessage.value = message
@@ -43,11 +43,7 @@ onMounted(async () => {
   <div class="chat-view">
     <div class="chat-main">
       <ChatPanel @retry="handleRetry" />
-      <ChatInput
-        :stream-mode="streamMode"
-        @send="handleSend"
-        @update:stream-mode="(val: boolean) => streamMode = val"
-      />
+      <ChatInput @send="handleSend" />
     </div>
     <ChatSidebar />
   </div>

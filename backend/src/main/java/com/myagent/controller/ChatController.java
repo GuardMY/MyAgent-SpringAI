@@ -14,7 +14,6 @@ import com.myagent.service.ToolCallingService;
 import com.myagent.plugin.auth.AuthenticationContext;
 import com.myagent.common.exception.BusinessException;
 import jakarta.servlet.http.HttpServletResponse;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
@@ -51,52 +50,6 @@ public class ChatController {
 
     private final AgentService agentService;
     private final ChatService chatService;
-
-    /**
-     * 发送同步对话
-     */
-    @PostMapping("/send")
-    public ApiResponse<ChatResponse> sendMessage(@Valid @RequestBody ChatRequest request) {
-        log.info("Chat request: session={}, stream={}, msg preview: {}",
-                request.getSessionId(), request.getStream(),
-                request.getMessage().substring(0, Math.min(50, request.getMessage().length())));
-
-        String userId = AuthenticationContext.currentUserIdOr(request.getUserId());
-        request.setUserId(userId);
-
-        // 如果没有会话ID，创建新会话
-        Long sessionId = request.getSessionId();
-        if (sessionId == null) {
-            ChatSession session = chatService.createSession(
-                    userId, request.getModel());
-            sessionId = session.getId();
-        } else {
-            assertSessionOwner(sessionId, userId);
-        }
-
-        // 保存用户消息
-        chatService.saveMessage(sessionId, "user", request.getMessage(), null, 0, null);
-
-        // 调用Agent处理
-        ChatResponse response = agentService.processChat(
-                String.valueOf(sessionId),
-                userId,
-                request.getMessage(),
-                request.getModel());
-
-        response.setSessionId(sessionId);
-
-        // 保存AI回复
-        if (response.getContent() != null) {
-            ChatMessage savedMessage = chatService.saveMessage(sessionId, "assistant", response.getContent(),
-                    response.getIntentType(),
-                    response.getTokenUsage() != null ? (int) response.getTokenUsage().getTotalTokens() : 0,
-                    null);
-            chatService.saveToolCallRecords(sessionId, savedMessage.getId(), response.getToolCalls());
-        }
-
-        return ApiResponse.success(response);
-    }
 
     /**
      * 发送流式对话 (SSE)

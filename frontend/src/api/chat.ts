@@ -153,10 +153,6 @@ function expireAuthSession() {
   }
 }
 
-export function sendMessage(data: ChatRequest): Promise<{ code: number; data: ChatResponse }> {
-  return api.post('/chat/send', data)
-}
-
 /**
  * Send a chat message over Server-Sent Events.
  *

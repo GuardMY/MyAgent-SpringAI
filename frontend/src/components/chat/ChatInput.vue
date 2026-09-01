@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed } from 'vue'
-import { Promotion, VideoPlay, VideoPause, Close } from '@element-plus/icons-vue'
+import { ref, onMounted, onUnmounted } from 'vue'
+import { Promotion, Close } from '@element-plus/icons-vue'
 import { getModels, refreshModelHealth, subscribeModelHealth, type LlmProvider, type HealthUpdateEvent } from '@/api/config'
 import { useChatStore } from '@/stores/chat'
 
-const props = defineProps<{
-  streamMode: boolean
-}>()
-
 const emit = defineEmits<{
   send: [message: string]
-  'update:streamMode': [value: boolean]
 }>()
 
 const chatStore = useChatStore()
@@ -19,8 +14,6 @@ const providers = ref<LlmProvider[]>([])
 
 /** SSE EventSource 实例 */
 let healthEventSource: EventSource | null = null
-
-const streamIcon = computed(() => props.streamMode ? VideoPlay : VideoPause)
 
 function handleSend() {
   const content = input.value.trim()
@@ -34,10 +27,6 @@ function handleKeydown(e: KeyboardEvent) {
     e.preventDefault()
     handleSend()
   }
-}
-
-function toggleStreamMode() {
-  emit('update:streamMode', !props.streamMode)
 }
 
 /** SSE 推送：实时更新 provider 健康状态 */
@@ -110,17 +99,6 @@ onUnmounted(() => {
           </el-option>
         </el-select>
 
-        <el-tooltip :content="streamMode ? '流式输出 (点击切换同步)' : '同步输出 (点击切换流式)'" placement="top">
-          <el-button
-            size="small"
-            :type="streamMode ? 'success' : 'info'"
-            :icon="streamIcon"
-            text
-            @click="toggleStreamMode"
-          >
-            {{ streamMode ? '流式' : '同步' }}
-          </el-button>
-        </el-tooltip>
       </div>
       <textarea
         v-model="input"

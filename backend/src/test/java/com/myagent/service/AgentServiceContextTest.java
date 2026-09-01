@@ -6,17 +6,18 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.memory.MemoryManager;
 import com.myagent.core.memory.MemoryEntry;
-import com.myagent.core.statistics.TokenStatisticsService;
-import com.myagent.service.ToolCallingService.ToolCallingResult;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import reactor.core.publisher.Flux;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
-import java.time.LocalDateTime;
+import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -31,14 +32,13 @@ class AgentServiceContextTest {
         LlmClientFactory clientFactory = mock(LlmClientFactory.class);
         MemoryManager memoryManager = mock(MemoryManager.class);
         ContextManager contextManager = mock(ContextManager.class);
-        TokenStatisticsService tokenStatistics = mock(TokenStatisticsService.class);
         ToolCallingService toolCallingService = mock(ToolCallingService.class);
         BaseLlmClient client = mock(BaseLlmClient.class);
 
         when(clientFactory.getDefaultClient()).thenReturn(client);
         when(client.getModelName()).thenReturn("test-model");
         when(client.getProviderName()).thenReturn("test-provider");
-        when(memoryManager.loadConversationHistory(anyString(), org.mockito.ArgumentMatchers.anyInt()))
+        when(memoryManager.loadConversationHistory(anyString(), anyInt()))
                 .thenReturn(List.of());
         when(contextManager.buildContext(anyString(), eq("42"), eq("user"), anyList(),
                 eq("current question"), eq("test-model")))
@@ -50,24 +50,23 @@ class AgentServiceContextTest {
                                 contextMessage("user", "current question", "latest")))
                         .build());
         when(toolCallingService.hasAvailableTools()).thenReturn(true);
-        when(toolCallingService.executeWithTools(eq(client), eq("test-model"), anyString(),
+        when(toolCallingService.executeWithToolsStream(eq(client), eq("test-model"), anyString(),
                 eq("current question"), anyList(),
-                any(ToolCallingService.ToolCallingOptions.class)))
-                .thenReturn(ToolCallingResult.builder()
-                        .finalContent("answer")
-                        .success(true)
-                        .toolCallRecords(List.of())
-                        .build());
+                any(ToolCallingService.ToolCallingOptions.class),
+                any(Consumer.class)))
+                .thenReturn(Flux.just("answer"));
 
         AgentService service = new AgentService(clientFactory, memoryManager, contextManager,
-                tokenStatistics, toolCallingService, new ToolCallingConfig());
-        service.processChat("42", "user", "current question", null);
+                toolCallingService, new ToolCallingConfig());
+        service.processChatStream("42", "user", "current question", null)
+                .getContentFlux().blockLast();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Map<String, String>>> historyCaptor = ArgumentCaptor.forClass(List.class);
-        verify(toolCallingService).executeWithTools(eq(client), eq("test-model"), anyString(),
+        verify(toolCallingService).executeWithToolsStream(eq(client), eq("test-model"), anyString(),
                 eq("current question"), historyCaptor.capture(),
-                any(ToolCallingService.ToolCallingOptions.class));
+                any(ToolCallingService.ToolCallingOptions.class),
+                any(Consumer.class));
         assertThat(historyCaptor.getValue()).containsExactly(
                 Map.of("role", "system", "content", "memory instructions"),
                 Map.of("role", "user", "content", "previous question"));
@@ -78,7 +77,6 @@ class AgentServiceContextTest {
         LlmClientFactory clientFactory = mock(LlmClientFactory.class);
         MemoryManager memoryManager = mock(MemoryManager.class);
         ContextManager contextManager = mock(ContextManager.class);
-        TokenStatisticsService tokenStatistics = mock(TokenStatisticsService.class);
         ToolCallingService toolCallingService = mock(ToolCallingService.class);
         BaseLlmClient client = mock(BaseLlmClient.class);
 
@@ -94,15 +92,16 @@ class AgentServiceContextTest {
                         .messages(List.of(contextMessage("user", "current question", "latest")))
                         .build());
         when(toolCallingService.hasAvailableTools()).thenReturn(true);
-        when(toolCallingService.executeWithTools(eq(client), eq("test-model"), anyString(),
+        when(toolCallingService.executeWithToolsStream(eq(client), eq("test-model"), anyString(),
                 eq("current question"), anyList(),
-                any(ToolCallingService.ToolCallingOptions.class)))
-                .thenReturn(ToolCallingResult.builder().finalContent("answer").success(true)
-                        .toolCallRecords(List.of()).build());
+                any(ToolCallingService.ToolCallingOptions.class),
+                any(Consumer.class)))
+                .thenReturn(Flux.just("answer"));
 
         AgentService service = new AgentService(clientFactory, memoryManager, contextManager,
-                tokenStatistics, toolCallingService, new ToolCallingConfig());
-        service.processChat("42", "user", "current question", null);
+                toolCallingService, new ToolCallingConfig());
+        service.processChatStream("42", "user", "current question", null)
+                .getContentFlux().blockLast();
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<ContextManager.ContextMessage>> historyCaptor =

@@ -19,6 +19,9 @@ public class LlmResponse {
     /** AI回复内容 (纯文本时) */
     private String content;
 
+    /** 推理内容 (DeepSeek-R1 等推理模型同步响应中的 reasoning_content) */
+    private String reasoningContent;
+
     /** 模型名称 */
     private String model;
 

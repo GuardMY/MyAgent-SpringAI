@@ -1,12 +1,14 @@
 package com.myagent.common.filter;
 
-import jakarta.servlet.*;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingRequestWrapper;
 import org.springframework.web.util.ContentCachingResponseWrapper;
 
@@ -23,24 +25,27 @@ import java.util.Collection;
 @Slf4j
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 10)
-public class RequestLoggingFilter implements Filter {
+public class RequestLoggingFilter extends OncePerRequestFilter {
+
+    private static final String LIVENESS_PATH = "/actuator/health/liveness";
 
     /** 超过此阈值的请求会输出WARN级别日志 */
     private static final long SLOW_REQUEST_THRESHOLD_MS = 3000;
 
     @Override
-    public void doFilter(ServletRequest request, ServletResponse response,
-                         FilterChain chain) throws IOException, ServletException {
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String contextPath = request.getContextPath();
+        String uri = request.getRequestURI();
+        String requestPath = uri.startsWith(contextPath) ? uri.substring(contextPath.length()) : uri;
+        return LIVENESS_PATH.equals(requestPath);
+    }
 
-        if (!(request instanceof HttpServletRequest httpRequest)) {
-            chain.doFilter(request, response);
-            return;
-        }
-
-        HttpServletResponse httpResponse = (HttpServletResponse) response;
-        Instant startTime = Instant.now();
-
+    @Override
+    protected void doFilterInternal(HttpServletRequest httpRequest, HttpServletResponse httpResponse,
+                                    FilterChain chain) throws IOException, ServletException {
         String uri = httpRequest.getRequestURI();
+        String contextPath = httpRequest.getContextPath();
+        Instant startTime = Instant.now();
 
         // SSE / 流式端点不能使用 ContentCachingResponseWrapper，
         // 否则所有数据会被缓冲在内存中，直到请求结束才一次性写出，
@@ -52,7 +57,7 @@ public class RequestLoggingFilter implements Filter {
             // 流式端点：仅包装请求以记录日志，响应直接透传
             ContentCachingRequestWrapper requestWrapper = new ContentCachingRequestWrapper(httpRequest);
             try {
-                chain.doFilter(requestWrapper, response);
+                chain.doFilter(requestWrapper, httpResponse);
             } finally {
                 long duration = Duration.between(startTime, Instant.now()).toMillis();
                 int status = httpResponse.getStatus();

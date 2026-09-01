@@ -14,11 +14,11 @@ flowchart TD
     CTRL[4 创建或校验会话，保存用户消息]
     AGENT[5 读取历史、构建上下文、选择模型]
     TOOLS{6 有可用工具？}
-    DIRECT[7a 直接调用模型真流式]
+    DIRECT[7a 直接调用模型（同步下发）]
     ROUTE[7b 路由候选工具]
     DECIDE[8 工具决策轮]
     EXEC[9 执行工具并追加结果]
-    ANSWER[10 最终回答真流式]
+    ANSWER[10 最终回答（同步下发）]
     SSE[11 转为 SSE 并实时写出]
     SAVE[12 保存 assistant 消息与工具记录]
     UI[13 前端固化消息气泡]
@@ -36,11 +36,11 @@ flowchart TD
     click AUTH href "../backend/src/main/java/com/myagent/plugin/auth/JwtAuthenticationFilter.java#L51" "JwtAuthenticationFilter.doFilterInternal"
     click CTRL href "../backend/src/main/java/com/myagent/controller/ChatController.java#L111" "ChatController.sendMessageStream"
     click AGENT href "../backend/src/main/java/com/myagent/service/AgentService.java#L207" "AgentService.processChatStream"
-    click DIRECT href "../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110" "OpenAiLlmClient.chatStream"
+    click DIRECT href "../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L137" "OpenAiLlmClient.chatStream"
     click ROUTE href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L531" "ToolCallingService.executeWithToolsStream"
     click DECIDE href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L577" "ToolCallingService.runToolRound"
     click EXEC href "../backend/src/main/java/com/myagent/plugin/tool/ToolRegistry.java#L97" "ToolRegistry.executeTool"
-    click ANSWER href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L919" "ToolCallingService.finalAnswerFlux"
+    click ANSWER href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L945" "ToolCallingService.finalAnswerFlux"
     click SSE href "../backend/src/main/java/com/myagent/controller/ChatController.java#L152" "ChatController contentEvents"
     click SAVE href "../backend/src/main/java/com/myagent/controller/ChatController.java#L274" "ChatController.persistStreamedMessage"
     click UI href "../frontend/src/composables/useChat.ts#L392" "doSendStream completion callback"
@@ -63,10 +63,10 @@ flowchart TD
 
 | 分支 | 后续方法（均可点击） | 何时进入 |
 | --- | --- | --- |
-| A：无工具 | [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110) → 返回正文 chunk | 没有已启用且可执行的工具 |
+| A：无工具 | [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L137) → 一次性下发正文（底层同步） | 没有已启用且可执行的工具 |
 | B：工具编排 | [`ToolCallingService.executeWithToolsStream`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L531) → [`routeTools`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L977) → [`runToolRound`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L577) | 存在可用工具 |
 | B.1：模型要求工具 | [`ToolRegistry.executeTool`](../backend/src/main/java/com/myagent/plugin/tool/ToolRegistry.java#L97) → 将 `role=tool` 结果追加到本轮 `conversation` → 回到 `runToolRound` | 决策轮返回 `tool_calls` |
-| B.2：模型给出回答 | [`finalAnswerFlux`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L919) → [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110) | 决策轮无工具调用，或达到工具轮次、执行次数、重复调用、失败、超时或 token 预算限制 |
+| B.2：模型给出回答 | [`finalAnswerFlux`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L945) → [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L137) | 决策轮无工具调用，或达到工具轮次、执行次数、重复调用、失败、超时或 token 预算限制 |
 
 两条分支汇合后：
 
@@ -79,7 +79,7 @@ flowchart TD
 ### 读图要点
 
 1. `ChatController` 在调用 Agent **之前**就创建/校验会话并保存用户消息。因此 `loadHistory` 会移除与当前提问相同的最后一条记录，再由 `buildContext` 以 `latest` 身份放入上下文，避免当前问题重复。
-2. 工具模式并不是每个 token 都先经过工具。模型先同步完成一轮“是否调用工具”的决策；只有最终回答轮走 `chatStream`，所以正文仍可按 chunk 推送给前端。
+2. 工具模式并不是每个 token 都先经过工具。系统先用同步路由轮从工具摘要中筛选候选工具，再用同步决策轮解析完整的 `tool_calls`/参数；最终回答轮复用 `chatStream`（底层为同步调用），正文一次性下发，不再有 token 级增量。
 3. `ChatController` 同时是 SSE 协议适配层和持久化边界：它将内部的文本、思考前缀和工具事件转成 JSON SSE，并在完成、错误或客户端取消时保存已积累的 assistant 内容和已完成工具调用。
 
 ## 1. 总览：一次流式对话的时间线
@@ -120,8 +120,8 @@ sequenceDiagram
         T->>T: 将 tool 结果追加进 conversation
     end
 
-    T->>L: chatStream(最终回答轮，不带 tools)
-    L-->>T: 推理/正文增量
+    T->>L: chatStream(最终回答轮，不带 tools，底层同步)
+    L-->>T: 推理/正文一次性下发
     T->>FE: SSE reasoning / content
     C->>FE: SSE complete
     C->>C: 保存 assistant 消息 + reasoning/toolCalls 元数据
@@ -176,8 +176,8 @@ sequenceDiagram
 
 [AgentService.processChatStream](../backend/src/main/java/com/myagent/service/AgentService.java#L198) 判断 `toolCallingService.hasAvailableTools()`：
 
-- 没有可用工具：直接走 [OpenAiLlmClient.chatStream](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L87) 的真流式普通对话；
-- 有可用工具：走 [ToolCallingService.executeWithToolsStream](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L381) 的“决策轮 + 最终回答轮”编排。
+- 没有可用工具：直接走 [OpenAiLlmClient.chatStream](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L137) 的普通对话（同步调用，一次性下发）；
+- 有可用工具：走 [ToolCallingService.executeWithToolsStream](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L381) 的“同步路由/决策轮 + 同步最终回答轮”编排。
 
 同时，[AgentService.processChatStream](../backend/src/main/java/com/myagent/service/AgentService.java#L199) 会把本轮用户消息写入 JVM 级 `InstantMemory`；流式正文结束后在 `doOnComplete` 里写入 assistant 的完整内容到 `InstantMemory`。数据库持久化仍由 ChatController 负责，避免双写不一致。
 
@@ -244,7 +244,7 @@ POST /v1/chat/completions
 }
 ```
 
-实际请求会携带所有已启用且有执行器的工具。工具定义由 [ToolCallingService.toOpenAiToolFormat](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L834) 从 `ToolDefinition` 转换生成，具体 schema 见 [KbSearchTool.getDefinition](../backend/src/main/java/com/myagent/plugin/tool/impl/KbSearchTool.java#L80) 和 [WebSearchTool.getDefinition](../backend/src/main/java/com/myagent/plugin/tool/impl/WebSearchTool.java#L550)。
+路由轮只携带已启用工具的摘要；随后实际决策请求只携带路由选出的候选工具（最多 3 个，并为结果查询工具预留名额）。工具定义由 [ToolCallingService.toOpenAiToolFormat](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L834) 从 `ToolDefinition` 转换生成，具体 schema 见 [KbSearchTool.getDefinition](../backend/src/main/java/com/myagent/plugin/tool/impl/KbSearchTool.java#L80) 和 [WebSearchTool.getDefinition](../backend/src/main/java/com/myagent/plugin/tool/impl/WebSearchTool.java#L550)。
 
 ### 4.3 决策轮 LLM 响应（输出示例）
 
@@ -456,17 +456,12 @@ data: {"type":"complete","sessionId":123,"content":"根据公司制度，工作�
 
 SSE 解析本身在 [frontend/src/api/chat.ts](../frontend/src/api/chat.ts#L165)。
 
-## 6. 同步链路的差异
+## 6. 接口统一
 
-如果前端使用 `/api/chat/send` 而不是 `/api/chat/stream`，则走 [AgentService.processChat](../backend/src/main/java/com/myagent/service/AgentService.java#L64)：
+对话接口已统一到流式编排（v0.4 混合模式）：
 
-| 项目 | 同步 `/send` | 流式 `/stream` |
-| --- | --- | --- |
-| 工具编排 | `executeWithTools` 同步循环 | `executeWithToolsStream` Flux 编排 |
-| LLM 最终回答 | 决策轮有工具结果时再同步调用一次“最终总结轮” | 决策轮后 `chatStream` 真流式 |
-| 输出 | 返回 JSON `ChatResponse`，含 `toolCalls` | SSE 事件流 |
-| Token 统计 | `tokenStatistics.record` | 流式路径当前不做聚合统计 |
-| 重试 | `callLlmWithRetry` 指数退避最多 3 次 | 决策轮失败直接返回友好文案 |
+- 前端唯一入口为 `/api/chat/stream`（SSE）；已删除同步 `/api/chat/send` 接口及 [AgentService.processChat](../backend/src/main/java/com/myagent/service/AgentService.java#L64) 同步编排（连同 `callLlmWithRetry` 重试逻辑）。
+- 工具编排统一走 `executeWithToolsStream` Flux 编排：决策轮同步调用，最终回答轮复用 `chatStream`（底层同步调用，一次性下发）。
 
 ## 7. 关键代码索引
 

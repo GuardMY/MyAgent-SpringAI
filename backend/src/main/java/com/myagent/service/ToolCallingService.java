@@ -10,7 +10,6 @@ import com.myagent.core.llm.BaseLlmClient;
 import com.myagent.core.llm.LlmParam;
 import com.myagent.core.llm.LlmResponse;
 import com.myagent.core.llm.LlmResponse.ToolCall;
-import com.myagent.core.llm.impl.OpenAiLlmClient;
 import com.myagent.plugin.tool.ToolDefinition;
 import com.myagent.plugin.tool.ToolExecutor;
 import com.myagent.plugin.tool.ToolRegistry;
@@ -59,9 +58,6 @@ public class ToolCallingService {
 
     /** 流式事件前缀：内部传输标记，ChatController 识别后转为对应 SSE 事件类型 */
     public static final String EVENT_PREFIX = "[EVENT]";
-
-    /** 推理内容前缀（与 AgentService/OpenAiLlmClient 保持一致） */
-    private static final String THINKING_PREFIX = "[思考] ";
 
     private static final String FINAL_ANSWER_INSTRUCTIONS = """
 
@@ -488,13 +484,13 @@ public class ToolCallingService {
     }
 
     /**
-     * 执行带工具调用的对话 (流式版) — v0.4 真流式编排（Flux 组合，无嵌套订阅）
+     * 执行带工具调用的对话 (流式版) — v0.4 混合编排（Flux 组合，无嵌套订阅）
      *
-     * 结构：决策轮使用 chatSync 快速获取工具调用决策（工具轮次通常无正文输出）；
-     * 最终回答轮使用 chatStream 单层流式（与普通对话路径一致，保证 token 级即时推送）。
+     * 结构：决策轮使用 chatSync 获取工具调用决策（工具轮次通常无正文输出）；
+     * 最终回答轮同样复用 chatSync（底层封装为 Flux），一次性下发完整回答。
      *
      * 每一轮工具执行前推送 tool_call/status 事件，完成后推送 tool_result 事件，
-     * 前端全程有反馈，不会出现“编排期间长时间空白”。
+     * 工具事件与最终回答会持续推送；同步路由/决策轮本身不输出 token，避免分片解析工具参数。
      *
      * 输出事件流（字符串）：
      * - "[思考] xxx"                    → 推理内容（透传给前端 reasoning 事件）
@@ -541,33 +537,63 @@ public class ToolCallingService {
             ToolCallingOptions opts = options == null ? ToolCallingOptions.none() : options;
             Consumer<LlmResponse.TokenUsage> sink = usageSink == null ? usage -> { } : usageSink;
 
+            // The request deadline starts before the synchronous router call so that tool
+            // selection consumes the same wall-clock budget as the rest of the orchestration.
+            long start = System.currentTimeMillis();
+            long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
+                    ? start + toolCallingConfig.getRequestTimeoutMs()
+                    : Long.MAX_VALUE;
+
             List<Map<String, String>> conversation = new ArrayList<>();
             if (history != null) {
                 conversation.addAll(history);
             }
             conversation.add(Map.of("role", "user", "content", userMessage));
 
-            ToolRouting routing = routeTools(client, model, userMessage, enabledTools(opts.excludedTools()));
             AtomicLong totalTokens = new AtomicLong();
-            if (routing.usage() != null) {
-                sink.accept(routing.usage());
-                totalTokens.addAndGet(routing.usage().getTotalTokens());
-            }
-            List<Map<String, Object>> toolDefinitions = toOpenAiToolFormats(routing.tools());
-            long deadline = toolCallingConfig.getRequestTimeoutMs() > 0
-                    ? System.currentTimeMillis() + toolCallingConfig.getRequestTimeoutMs()
-                    : Long.MAX_VALUE;
-            Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
-            if (toolDefinitions.isEmpty()) {
-                return answerWithoutToolsFlux(client, model, systemPrompt, conversation, opts, deadline,
-                        totalTokens, sink);
-            }
+            List<ToolDefinition> availableTools = enabledTools(opts.excludedTools());
 
-            log.info("ToolCallingService stream: routed {} candidate tool(s)", toolDefinitions.size());
-            AtomicInteger failedTools = new AtomicInteger(0);
-            return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
-                    new AtomicInteger(0), new AtomicInteger(0), deadline, executedResults, totalTokens,
-                    opts, sink);
+            // The router is deliberately synchronous so tool names and JSON arguments are
+            // always complete. Emit a status event first so a slow router does not leave the
+            // client with a silent stream while preserving that parsing boundary.
+            Flux<String> routingStatus = Flux.just(EVENT_PREFIX + buildStatusJson(
+                    "正在分析请求并选择工具..."));
+            Flux<String> orchestration = Flux.defer(() -> {
+                ToolRouting routing = routeTools(client, model, userMessage, availableTools);
+                // A cancelled/timed-out subscription can interrupt the boundedElastic worker
+                // while the blocking router call is in progress. Do not start a second LLM call
+                // after that interruption; the outer timeout/cancellation owns the response.
+                if (Thread.currentThread().isInterrupted()) {
+                    log.debug("Tool stream cancelled while routing tools");
+                    return Flux.empty();
+                }
+                if (routing.usage() != null) {
+                    sink.accept(routing.usage());
+                    totalTokens.addAndGet(routing.usage().getTotalTokens());
+                }
+                if (isDeadlineExceeded(deadline)) {
+                    log.warn("Tool stream: request timeout reached during tool routing");
+                    return timeoutFlux();
+                }
+                if (isTokenBudgetExceeded(totalTokens.get())) {
+                    log.warn("Tool stream: total token budget {} exceeded during tool routing",
+                            toolCallingConfig.getMaxTotalTokens());
+                    return tokenBudgetFlux();
+                }
+                List<Map<String, Object>> toolDefinitions = toOpenAiToolFormats(routing.tools());
+                Map<String, ToolExecutor.ToolResult> executedResults = new ConcurrentHashMap<>();
+                if (toolDefinitions.isEmpty()) {
+                    return answerWithoutToolsFlux(client, model, systemPrompt, conversation, opts, deadline,
+                            totalTokens, sink);
+                }
+
+                log.info("ToolCallingService stream: routed {} candidate tool(s)", toolDefinitions.size());
+                AtomicInteger failedTools = new AtomicInteger(0);
+                return runToolRound(client, model, systemPrompt, conversation, 0, toolDefinitions, failedTools,
+                        new AtomicInteger(0), new AtomicInteger(0), deadline, executedResults, totalTokens,
+                        opts, sink);
+            });
+            return Flux.concat(routingStatus, orchestration);
         });
     }
 
@@ -914,7 +940,7 @@ public class ToolCallingService {
     }
 
     /**
-     * 最终回答轮：不带 tools 的 chatStream 真流式（与普通对话路径一致，保证 token 级即时推送）
+     * 最终回答轮：不带 tools，复用 chatSync（chatStream 底层即同步调用），一次性下发完整回答。
      */
     private Flux<String> finalAnswerFlux(BaseLlmClient client, String model, String systemPrompt,
                                          List<Map<String, String>> conversation,
@@ -947,10 +973,7 @@ public class ToolCallingService {
                     if (usage != null) {
                         totalTokens.addAndGet(usage.getTotalTokens());
                     }
-                })
-                .filter(chunk -> !chunk.startsWith(OpenAiLlmClient.TOOL_CALLS_PREFIX))
-                // 兜底：过滤流式中残留的 XML 工具调用块（兼容全角竖线变体 <|｜invoke>）
-                .filter(chunk -> !chunk.contains("<invoke") && !chunk.contains("<|｜invoke"));
+                });
         if (toolCallingConfig.getRequestTimeoutMs() > 0) {
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0) {
