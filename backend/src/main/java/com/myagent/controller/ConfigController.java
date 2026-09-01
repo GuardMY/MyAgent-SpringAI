@@ -2,8 +2,6 @@ package com.myagent.controller;
 
 import com.myagent.config.ContextConfig;
 import com.myagent.config.LlmConfig;
-import com.myagent.core.llm.BaseLlmClient;
-import com.myagent.core.llm.HealthCheckScheduler;
 import com.myagent.core.llm.LlmClientFactory;
 import com.myagent.core.llm.SseBroadcaster;
 import com.myagent.core.statistics.TokenStatisticsService;
@@ -34,11 +32,10 @@ public class ConfigController {
     private final LlmClientFactory llmClientFactory;
     private final TokenStatisticsService tokenStatisticsService;
     private final SseBroadcaster sseBroadcaster;
-    private final HealthCheckScheduler healthCheckScheduler;
 
     /**
      * 获取可用LLM模型列表
-     * 返回由后台调度器维护的缓存状态，接口本身不触发外部 HTTP 请求。
+     * 返回缓存状态，接口本身不触发外部 HTTP 请求。
      */
     @GetMapping("/models")
     public ApiResponse<List<Map<String, Object>>> getModels() {

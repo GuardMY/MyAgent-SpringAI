@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { getAgentStatus, getConfig, getModels, subscribeModelHealth, type HealthUpdateEvent, type LlmProvider } from '@/api/config'
+import { getAgentStatus, getConfig, getModels, refreshModelHealth, subscribeModelHealth, type HealthUpdateEvent, type LlmProvider } from '@/api/config'
 
 const providers = ref<LlmProvider[]>([])
 const agentStatus = ref<Record<string, any>>({})
@@ -29,9 +29,14 @@ function handleHealthUpdate(event: HealthUpdateEvent) {
   }
 }
 
-onMounted(() => {
-  loadData()
+onMounted(async () => {
   healthEventSource = subscribeModelHealth(handleHealthUpdate)
+  await loadData()
+  try {
+    await refreshModelHealth()
+  } catch {
+    // 保留当前缓存状态。
+  }
 })
 
 onUnmounted(() => healthEventSource?.close())

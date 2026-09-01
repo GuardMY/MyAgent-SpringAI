@@ -23,6 +23,11 @@ export function getModels(): Promise<{ code: number; data: LlmProvider[] }> {
   return api.get('/config/models')
 }
 
+// 页面首次加载时主动请求一次模型健康检查；结果通过 SSE 返回。
+export function refreshModelHealth() {
+  return api.post('/agent/health')
+}
+
 /**
  * 订阅 LLM 健康状态 SSE 实时推送
  * @param onUpdate 收到健康状态更新时的回调

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { Promotion, VideoPlay, VideoPause, Close } from '@element-plus/icons-vue'
-import { getModels, subscribeModelHealth, type LlmProvider, type HealthUpdateEvent } from '@/api/config'
+import { getModels, refreshModelHealth, subscribeModelHealth, type LlmProvider, type HealthUpdateEvent } from '@/api/config'
 import { useChatStore } from '@/stores/chat'
 
 const props = defineProps<{
@@ -70,8 +70,13 @@ onMounted(async () => {
       }
     }, 3000)
   }
-  // 订阅 SSE 实时健康状态推送
+  // 先订阅 SSE，再主动触发一次健康检查，避免错过异步结果。
   healthEventSource = subscribeModelHealth(handleHealthUpdate)
+  try {
+    await refreshModelHealth()
+  } catch {
+    console.warn('[ChatInput] 模型健康检查触发失败')
+  }
 })
 
 onUnmounted(() => {

@@ -527,10 +527,8 @@ public class AgentService {
         llmClientFactory.getAllClients().forEach((name, client) -> {
             Map<String, Object> info = new LinkedHashMap<>();
             info.put("model", client.getModelName());
-            // 使用缓存状态，避免阻塞等待真实HTTP健康检查
+            // 仅返回缓存状态；健康检查由前端首次加载时显式触发。
             info.put("healthy", client.getCachedHealthStatus());
-            // 触发后台异步健康检查（缓存未过期则跳过）
-            client.refreshHealthAsync();
             llmStatus.put(name, info);
         });
         status.put("llm_providers", llmStatus);

@@ -2,6 +2,86 @@
 
 > 本文以 **一次流式对话 + 工具调用 + 知识库 RAG 检索** 为例，按真实代码执行顺序说明一轮对话内部发生了什么。所有代码链接都指向当前仓库中的具体实现。
 
+## 0. 可点击方法流程图（前端发起的一次流式对话）
+
+下图中的编号对应下方的“主链跳转”。`Mermaid` 渲染器支持链接时可直接点击节点；若当前 Markdown 预览器禁用了图内链接，使用主链跳转中的同名链接，二者指向同一方法。
+
+```mermaid
+flowchart TD
+    FE[1 前端创建占位消息并发起 SSE]
+    API[2 解析 SSE 事件]
+    AUTH[3 JWT 认证]
+    CTRL[4 创建或校验会话，保存用户消息]
+    AGENT[5 读取历史、构建上下文、选择模型]
+    TOOLS{6 有可用工具？}
+    DIRECT[7a 直接调用模型真流式]
+    ROUTE[7b 路由候选工具]
+    DECIDE[8 工具决策轮]
+    EXEC[9 执行工具并追加结果]
+    ANSWER[10 最终回答真流式]
+    SSE[11 转为 SSE 并实时写出]
+    SAVE[12 保存 assistant 消息与工具记录]
+    UI[13 前端固化消息气泡]
+
+    FE --> API --> AUTH --> CTRL --> AGENT --> TOOLS
+    TOOLS -- 否 --> DIRECT --> SSE
+    TOOLS -- 是 --> ROUTE --> DECIDE
+    DECIDE -- 请求工具 --> EXEC --> DECIDE
+    DECIDE -- 无工具调用或达到限制 --> ANSWER --> SSE
+    SSE --> SAVE
+    SSE --> UI
+
+    click FE href "../frontend/src/composables/useChat.ts#L275" "doSendStream"
+    click API href "../frontend/src/api/chat.ts#L167" "streamMessage"
+    click AUTH href "../backend/src/main/java/com/myagent/plugin/auth/JwtAuthenticationFilter.java#L51" "JwtAuthenticationFilter.doFilterInternal"
+    click CTRL href "../backend/src/main/java/com/myagent/controller/ChatController.java#L111" "ChatController.sendMessageStream"
+    click AGENT href "../backend/src/main/java/com/myagent/service/AgentService.java#L207" "AgentService.processChatStream"
+    click DIRECT href "../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110" "OpenAiLlmClient.chatStream"
+    click ROUTE href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L531" "ToolCallingService.executeWithToolsStream"
+    click DECIDE href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L577" "ToolCallingService.runToolRound"
+    click EXEC href "../backend/src/main/java/com/myagent/plugin/tool/ToolRegistry.java#L97" "ToolRegistry.executeTool"
+    click ANSWER href "../backend/src/main/java/com/myagent/service/ToolCallingService.java#L919" "ToolCallingService.finalAnswerFlux"
+    click SSE href "../backend/src/main/java/com/myagent/controller/ChatController.java#L152" "ChatController contentEvents"
+    click SAVE href "../backend/src/main/java/com/myagent/controller/ChatController.java#L274" "ChatController.persistStreamedMessage"
+    click UI href "../frontend/src/composables/useChat.ts#L392" "doSendStream completion callback"
+```
+
+### 主链跳转
+
+> 这一段是流程图的可访问版本：每个方法名均为可点击链接，按箭头从左到右阅读即可。
+
+[1. `doSendStream`](../frontend/src/composables/useChat.ts#L275)
+→ [2. `streamMessage`](../frontend/src/api/chat.ts#L167)
+→ `POST /api/chat/stream`
+→ [3. `JwtAuthenticationFilter.doFilterInternal`](../backend/src/main/java/com/myagent/plugin/auth/JwtAuthenticationFilter.java#L51)
+→ [4. `ChatController.sendMessageStream`](../backend/src/main/java/com/myagent/controller/ChatController.java#L111)
+→ [4.1 `ChatService.createSession`（新会话时）](../backend/src/main/java/com/myagent/service/ChatService.java#L37) / [4.2 `ChatService.saveMessage`（用户消息）](../backend/src/main/java/com/myagent/service/ChatService.java#L81)
+→ [5. `AgentService.processChatStream`](../backend/src/main/java/com/myagent/service/AgentService.java#L207)
+→ [5.1 `AgentService.loadHistory`](../backend/src/main/java/com/myagent/service/AgentService.java#L493)
+→ [5.2 `ContextManager.buildContext`](../backend/src/main/java/com/myagent/core/context/ContextManager.java#L64)
+→ **分支 A / B**
+
+| 分支 | 后续方法（均可点击） | 何时进入 |
+| --- | --- | --- |
+| A：无工具 | [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110) → 返回正文 chunk | 没有已启用且可执行的工具 |
+| B：工具编排 | [`ToolCallingService.executeWithToolsStream`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L531) → [`routeTools`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L977) → [`runToolRound`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L577) | 存在可用工具 |
+| B.1：模型要求工具 | [`ToolRegistry.executeTool`](../backend/src/main/java/com/myagent/plugin/tool/ToolRegistry.java#L97) → 将 `role=tool` 结果追加到本轮 `conversation` → 回到 `runToolRound` | 决策轮返回 `tool_calls` |
+| B.2：模型给出回答 | [`finalAnswerFlux`](../backend/src/main/java/com/myagent/service/ToolCallingService.java#L919) → [`OpenAiLlmClient.chatStream`](../backend/src/main/java/com/myagent/core/llm/impl/OpenAiLlmClient.java#L110) | 决策轮无工具调用，或达到工具轮次、执行次数、重复调用、失败、超时或 token 预算限制 |
+
+两条分支汇合后：
+
+[11. `ChatController.sendMessageStream` 的 `contentEvents` 映射](../backend/src/main/java/com/myagent/controller/ChatController.java#L152)
+→ SSE `session` / `tool_call` / `status` / `tool_result` / `reasoning` / `content` / `complete`
+→ [12. `ChatController.persistStreamedMessage`](../backend/src/main/java/com/myagent/controller/ChatController.java#L274)
+→ [`ChatService.saveMessage`](../backend/src/main/java/com/myagent/service/ChatService.java#L81) + [`ChatService.saveToolCallRecords`](../backend/src/main/java/com/myagent/service/ChatService.java#L105)
+→ [13. `doSendStream` 的完成回调和消息固化](../frontend/src/composables/useChat.ts#L392)
+
+### 读图要点
+
+1. `ChatController` 在调用 Agent **之前**就创建/校验会话并保存用户消息。因此 `loadHistory` 会移除与当前提问相同的最后一条记录，再由 `buildContext` 以 `latest` 身份放入上下文，避免当前问题重复。
+2. 工具模式并不是每个 token 都先经过工具。模型先同步完成一轮“是否调用工具”的决策；只有最终回答轮走 `chatStream`，所以正文仍可按 chunk 推送给前端。
+3. `ChatController` 同时是 SSE 协议适配层和持久化边界：它将内部的文本、思考前缀和工具事件转成 JSON SSE，并在完成、错误或客户端取消时保存已积累的 assistant 内容和已完成工具调用。
+
 ## 1. 总览：一次流式对话的时间线
 
 ```mermaid
